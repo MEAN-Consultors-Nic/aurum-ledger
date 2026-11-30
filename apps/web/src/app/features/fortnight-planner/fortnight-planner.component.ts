@@ -171,6 +171,10 @@ const SECTIONS: Array<{ kind: PlanLineKind; title: string; hint: string }> = [
             <div class="mt-2 text-xl font-semibold text-slate-900">{{ primary(s.expense.planned) }}</div>
             <div *ngIf="alt(s.expense.planned) as a" class="text-xs text-slate-400">{{ a }}</div>
             <div class="mt-1 text-xs text-slate-500">Paid <span class="font-semibold text-slate-800">{{ primary(s.expense.applied) }}</span> · to go {{ primary(s.expense.pending) }}</div>
+            <div *ngIf="paidVsPlan() as v" class="mt-0.5 text-[11px]" [ngClass]="v.cls"
+              title="What you paid on the items already done, compared with what you had planned for them. Planned = planned on paid items + to go.">
+              {{ v.label }}
+            </div>
           </div>
           <div class="rounded-xl border p-4 shadow-sm" [ngClass]="s.available.totalUsd >= 0 ? 'border-emerald-200 bg-emerald-50/50' : 'border-rose-200 bg-rose-50/60'">
             <div class="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">Available</div>
@@ -244,8 +248,8 @@ const SECTIONS: Array<{ kind: PlanLineKind; title: string; hint: string }> = [
             <span *ngIf="l.status === 'applying'" class="animate-pulse">•</span>
           </div>
 
-          <!-- name -->
-          <div class="min-w-0 flex-1">
+          <!-- name (full width on phones; amounts drop to the next line) -->
+          <div class="min-w-0 flex-1 basis-[calc(100%-2.25rem)] sm:basis-0">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="font-medium text-slate-900" [class.line-through]="l.status === 'skipped'">{{ l.name }}</span>
               <span class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase" [ngClass]="sourceBadge(l).cls">{{ sourceBadge(l).label }}</span>
@@ -268,16 +272,18 @@ const SECTIONS: Array<{ kind: PlanLineKind; title: string; hint: string }> = [
           </div>
 
           <!-- amounts -->
-          <div class="w-32 text-right">
+          <div class="ml-9 flex-1 text-left sm:ml-0 sm:w-32 sm:flex-none sm:text-right">
+            <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-400 sm:hidden">Planned</div>
             <div class="text-sm font-semibold text-slate-900">{{ fmt(l.plannedAmount, l.currency) }}</div>
             <div *ngIf="secondary(l.plannedAmount, l.currency) as alt" class="text-[11px] text-slate-400">≈ {{ alt }}</div>
           </div>
-          <div class="w-32 text-right">
+          <div class="flex-1 text-left sm:w-32 sm:flex-none sm:text-right">
+            <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-400 sm:hidden">{{ l.kind === 'income' ? 'Received' : 'Paid' }}</div>
             <ng-container *ngIf="l.status === 'applied'; else notApplied">
-              <div class="text-sm font-semibold" [ngClass]="variance(l) === 0 ? 'text-emerald-700' : 'text-amber-700'">
+              <div class="text-sm font-semibold" [ngClass]="varianceTone(l) === 'over' ? 'text-rose-700' : 'text-emerald-700'">
                 {{ fmt(l.appliedAmount ?? l.plannedAmount, l.currency) }}
               </div>
-              <div *ngIf="variance(l) !== 0" class="text-[11px] text-amber-700">{{ variance(l) > 0 ? '+' : '' }}{{ fmt(variance(l), l.currency) }} vs plan</div>
+              <div *ngIf="variance(l) !== 0" class="text-[11px]" [ngClass]="varianceClass(l)" [attr.title]="varianceHelp(l)">{{ variance(l) > 0 ? '+' : '' }}{{ fmt(variance(l), l.currency) }} vs plan</div>
               <div *ngIf="variance(l) === 0 && l.appliedAccountCurrency && l.appliedAccountCurrency !== l.currency" class="text-[11px] text-slate-400">
                 {{ fmt(l.appliedAccountAmount ?? 0, l.appliedAccountCurrency) }} charged
               </div>
@@ -286,7 +292,7 @@ const SECTIONS: Array<{ kind: PlanLineKind; title: string; hint: string }> = [
           </div>
 
           <!-- actions -->
-          <div class="flex w-40 items-center justify-end gap-1.5" *ngIf="isOpen()">
+          <div class="flex items-center justify-end gap-1.5 sm:w-40" *ngIf="isOpen()">
             <button *ngIf="l.status === 'planned'" (click)="openApply(l)" [disabled]="busyLine === l._id"
               class="rounded-lg px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-white transition disabled:opacity-50"
               [ngClass]="l.overdue ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'">
@@ -422,19 +428,24 @@ const SECTIONS: Array<{ kind: PlanLineKind; title: string; hint: string }> = [
         <!-- BY CATEGORY -->
         <section *ngIf="s.byCategory.length > 0" class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div class="text-sm font-semibold text-slate-900">By category</div>
-          <div class="text-xs text-slate-500">Planned vs what really went out (paid from the plan + unplanned).</div>
+          <div class="text-xs text-slate-500">What really went out (paid from the plan + unplanned) / what you planned. Red means the category went past its plan; the black mark is where the plan ended.</div>
           <div class="mt-4 space-y-3">
             <div *ngFor="let row of s.byCategory">
-              <div class="flex items-center justify-between text-sm">
-                <span class="font-medium text-slate-800">{{ row.name }}</span>
-                <span class="text-slate-500">
-                  <span class="font-semibold text-slate-900">{{ money(row.actual) }}</span> / {{ money(row.planned) }}
+              <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-sm">
+                <span class="flex items-center gap-2 font-medium text-slate-800">
+                  {{ row.name }}
+                  <span *ngIf="overPlan(row) as over" class="whitespace-nowrap rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">{{ over }} over plan</span>
+                </span>
+                <span class="text-right text-slate-500">
+                  <span class="font-semibold" [ngClass]="overPlan(row) ? 'text-rose-700' : 'text-slate-900'">{{ money(row.actual) }}</span> / {{ money(row.planned) }}
                   <span *ngIf="row.unplanned.totalUsd > 0" class="text-amber-700"> · {{ money(row.unplanned) }} unplanned</span>
                 </span>
               </div>
-              <div class="mt-1 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-                <div class="h-full bg-emerald-500" [style.width.%]="barPct(row.applied.totalUsd, row)"></div>
+              <div class="relative mt-1 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                <div class="h-full" [ngClass]="overPlan(row) ? 'bg-rose-500' : 'bg-emerald-500'" [style.width.%]="barPct(row.applied.totalUsd, row)"></div>
                 <div class="h-full bg-amber-400" [style.width.%]="barPct(row.unplanned.totalUsd, row)"></div>
+                <!-- where the plan ends, when the category went past it -->
+                <div *ngIf="overPlan(row)" class="absolute inset-y-0 w-0.5 bg-slate-900" [style.left.%]="barPct(row.planned.totalUsd, row)" title="Planned"></div>
               </div>
             </div>
           </div>
@@ -1432,6 +1443,63 @@ export class FortnightPlannerComponent implements OnInit, OnDestroy {
       this.view === 'both' ? (currency === 'USD' ? 'NIO' : 'USD') : this.view === currency ? null : this.view;
     if (!target) return null;
     return this.fmt(target === 'USD' ? amount / fx : amount * fx, target);
+  }
+
+  /**
+   * How a paid amount compares with the plan. Within 2 % of the plan is "on
+   * plan"; otherwise paying more than planned is "over" for money going out
+   * and receiving less is "over" (bad) for income.
+   */
+  varianceTone(l: PlanLine): 'on' | 'over' | 'under' {
+    const v = this.variance(l);
+    if (v === 0 || Math.abs(v) <= Math.abs(l.plannedAmount) * 0.02) return 'on';
+    const bad = l.kind === 'income' ? v < 0 : v > 0;
+    return bad ? 'over' : 'under';
+  }
+
+  varianceClass(l: PlanLine) {
+    switch (this.varianceTone(l)) {
+      case 'over':
+        return 'font-semibold text-rose-700';
+      case 'under':
+        return 'text-emerald-700';
+      default:
+        return 'text-slate-400';
+    }
+  }
+
+  varianceHelp(l: PlanLine) {
+    const tone = this.varianceTone(l);
+    if (tone === 'on') return 'Within 2% of the plan';
+    if (l.kind === 'income') return tone === 'over' ? 'Received less than planned' : 'Received more than planned';
+    return tone === 'over' ? 'Paid more than planned' : 'Paid less than planned';
+  }
+
+  /**
+   * Paid vs planned on the expense lines already paid, so the card adds up:
+   * planned = planned on paid items + to go.
+   */
+  paidVsPlan(): { label: string; cls: string } | null {
+    const e = this.s.expense;
+    const plannedOnPaid = e.planned.totalUsd - e.pending.totalUsd;
+    const diffUsd = Math.round((e.applied.totalUsd - plannedOnPaid) * 100) / 100;
+    if (Math.abs(diffUsd) < 0.01) return null;
+    const fx = this.detail?.fxRate || 1;
+    const diff: Money = { USD: diffUsd, NIO: 0, totalUsd: diffUsd, totalNio: diffUsd * fx };
+    const sign = diffUsd > 0 ? '+' : '';
+    const small = Math.abs(diffUsd) <= Math.abs(plannedOnPaid) * 0.02;
+    return {
+      label: `${sign}${this.primary(diff)} vs plan on paid items`,
+      cls: small ? 'text-slate-400' : diffUsd > 0 ? 'font-semibold text-rose-700' : 'text-emerald-700',
+    };
+  }
+
+  /** "$64.11" when a category's real spending went past its plan. */
+  overPlan(row: { planned: Money; actual: Money }): string | null {
+    const over = row.actual.totalUsd - row.planned.totalUsd;
+    if (row.planned.totalUsd <= 0 || over < 0.01) return null;
+    const fx = this.detail?.fxRate || 1;
+    return this.primary({ USD: over, NIO: 0, totalUsd: over, totalNio: over * fx });
   }
 
   variance(l: PlanLine) {
