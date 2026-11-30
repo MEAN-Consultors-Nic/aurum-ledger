@@ -576,7 +576,10 @@ export class DashboardComponent implements OnInit {
   private recurringOccurrences: RecurringExpenseOccurrence[] = [];
   private plannedOccurrences: PlannedIncomeOccurrence[] = [];
 
-  private readonly fxRate = environment.fxRateUsdToNio || 36;
+  /** Global rate from Settings (via the overview); env value until it loads. */
+  private get fxRate(): number {
+    return this.overview?.fxRate || environment.fxRateUsdToNio || 36;
+  }
 
   constructor(
     private readonly authService: AuthService,
@@ -713,8 +716,8 @@ export class DashboardComponent implements OnInit {
     if (this.trends.length < 2) return 0;
     const current = this.trends[this.trends.length - 1];
     const prior = this.trends[this.trends.length - 2];
-    const cur = (current.totalPaidUsd ?? 0) + (current.totalPaidNio ?? 0) / this.fxRate;
-    const pri = (prior.totalPaidUsd ?? 0) + (prior.totalPaidNio ?? 0) / this.fxRate;
+    const cur = this.monthIncome(current);
+    const pri = this.monthIncome(prior);
     if (pri === 0) return cur > 0 ? 100 : 0;
     return ((cur - pri) / pri) * 100;
   }
@@ -856,11 +859,13 @@ export class DashboardComponent implements OnInit {
   // ---- cashflow chart (ApexCharts)
   cashflowChart: CashflowChartOptions | null = null;
 
+  /** Every income received that month (contracts, planned income, planner, manual). */
   private monthIncome(t: TrendItem) {
-    return (t.totalPaidUsd ?? 0) + (t.totalPaidNio ?? 0) / this.fxRate;
+    return (t.incomeUsd ?? 0) + (t.incomeNio ?? 0) / this.fxRate;
   }
+  /** totalReceivableUsd is already everything owed, in USD-equivalent. */
   private monthReceivable(t: TrendItem) {
-    return (t.totalReceivableUsd ?? 0) + (t.totalReceivableNio ?? 0) / this.fxRate;
+    return t.totalReceivableUsd ?? 0;
   }
   avgIncome() {
     if (this.trends.length === 0) return 0;

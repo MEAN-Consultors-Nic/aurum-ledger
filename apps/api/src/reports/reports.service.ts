@@ -10,6 +10,7 @@ import {
   PlannedIncomeOccurrenceDocument,
 } from '../planned-incomes/schemas/planned-income-occurrence.schema';
 import { Transaction, TransactionDocument } from '../transactions/schemas/transaction.schema';
+import { SettingsService } from '../settings/settings.service';
 
 @Injectable()
 export class ReportsService {
@@ -21,6 +22,7 @@ export class ReportsService {
     @InjectModel(PlannedIncomeOccurrence.name)
     private readonly plannedIncomeOccurrenceModel: Model<PlannedIncomeOccurrenceDocument>,
     private readonly config: ConfigService,
+    private readonly settingsService: SettingsService,
   ) {}
 
   async dashboardOverview() {
@@ -30,7 +32,6 @@ export class ReportsService {
     const due30 = new Date(now);
     due30.setDate(now.getDate() + 30);
 
-    const fxRate = this.getFxRate();
     const [receivableAggregate, paidThisMonth, dueNext30Days, overdueCount] =
       await Promise.all([
         this.contractModel.aggregate([
@@ -139,25 +140,24 @@ export class ReportsService {
         ]),
       ]);
 
-    const totals = receivableAggregate.reduce(
-      (acc, item) => {
-        if (item._id === 'USD') {
-          acc.totalReceivableUsd += item.totalReceivable;
-          acc.totalReceivableNio += item.totalReceivable * fxRate;
-        } else if (item._id === 'NIO') {
-          acc.totalReceivableNio += item.totalReceivable;
-          acc.totalReceivableUsd += item.totalReceivable / fxRate;
-        }
-        return acc;
-      },
-      { totalReceivableUsd: 0, totalReceivableNio: 0 },
-    );
+    // Each figure in the currency it is owed / was received in (no
+    // double conversion): the dashboard adds them up with fxRate.
+    const receivable = { USD: 0, NIO: 0 };
+    for (const item of receivableAggregate) {
+      if (item._id === 'NIO') receivable.NIO += item.totalReceivable || 0;
+      else receivable.USD += item.totalReceivable || 0;
+    }
+    const fx = await this.fxRate();
+    const income = await this.incomeByCurrency(startOfMonth, endOfMonth);
 
     return {
-      totalReceivableUsd: totals.totalReceivableUsd,
-      totalReceivableNio: totals.totalReceivableNio,
-      totalPaidThisMonthUsd: paidThisMonth[0]?.totalUsd ?? 0,
-      totalPaidThisMonthNio: paidThisMonth[0]?.totalNio ?? 0,
+      fxRate: fx,
+      totalReceivableUsd: receivable.USD,
+      totalReceivableNio: receivable.NIO,
+      totalPaidThisMonthUsd: income.USD,
+      totalPaidThisMonthNio: income.NIO,
+      /** Contract payments only (part of the income above), in USD-equivalent. */
+      contractPaymentsThisMonthUsdEq: paidThisMonth[0]?.totalUsd ?? 0,
       dueNext30Days: dueNext30Days[0]?.count ?? 0,
       overdueCount: overdueCount[0]?.count ?? 0,
     };
@@ -297,7 +297,7 @@ export class ReportsService {
 
   async trends(months = 6) {
     const totalMonths = Math.min(Math.max(Number(months || 6), 1), 24);
-    const fxRate = this.getFxRate();
+    const fxRate = await this.fxRate();
     const now = new Date();
     const results: Array<{
       month: string;
@@ -305,6 +305,8 @@ export class ReportsService {
       totalReceivableNio: number;
       totalPaidUsd: number;
       totalPaidNio: number;
+      incomeUsd: number;
+      incomeNio: number;
       balanceUsd: number;
       balanceNio: number;
     }> = [];
@@ -314,64 +316,9 @@ export class ReportsService {
       const start = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
       const end = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0, 23, 59, 59, 999);
 
-      const [contractTotals, paidThisMonth, paidToDate, accountTotals, txTotals] = await Promise.all([
-        this.contractModel.aggregate([
-          {
-            $match: {
-              deletedAt: { $exists: false },
-              paymentOmittedAt: { $exists: false },
-              status: { $ne: 'cancelled' },
-              createdAt: { $lte: end },
-            },
-          },
-          {
-            $project: {
-              currency: { $cond: [{ $eq: ['$currency', 'NIO'] }, 'NIO', 'USD'] },
-              amount: 1,
-            },
-          },
-          {
-            $group: {
-              _id: '$currency',
-              total: { $sum: '$amount' },
-            },
-          },
-        ]),
+      const [paidThisMonth, accountTotals, txTotals] = await Promise.all([
         this.paymentModel.aggregate([
           { $match: { paymentDate: { $gte: start, $lte: end } } },
-          {
-            $project: {
-              applied: { $add: ['$amount', { $ifNull: ['$retentionAmount', 0] }] },
-              currency: { $cond: [{ $eq: ['$currency', 'NIO'] }, 'NIO', 'USD'] },
-              exchangeRate: { $ifNull: ['$exchangeRate', 1] },
-            },
-          },
-          {
-            $group: {
-              _id: null,
-              totalUsd: {
-                $sum: {
-                  $cond: [
-                    { $eq: ['$currency', 'USD'] },
-                    '$applied',
-                    { $divide: ['$applied', '$exchangeRate'] },
-                  ],
-                },
-              },
-              totalNio: {
-                $sum: {
-                  $cond: [
-                    { $eq: ['$currency', 'NIO'] },
-                    '$applied',
-                    { $multiply: ['$applied', '$exchangeRate'] },
-                  ],
-                },
-              },
-            },
-          },
-        ]),
-        this.paymentModel.aggregate([
-          { $match: { paymentDate: { $lte: end } } },
           {
             $project: {
               applied: { $add: ['$amount', { $ifNull: ['$retentionAmount', 0] }] },
@@ -422,25 +369,12 @@ export class ReportsService {
         ]),
       ]);
 
-      const contractTotalsByCurrency = contractTotals.reduce(
-        (acc, item) => {
-          if (item._id === 'USD') {
-            acc.usd += item.total || 0;
-            acc.nio += (item.total || 0) * fxRate;
-          } else if (item._id === 'NIO') {
-            acc.nio += item.total || 0;
-            acc.usd += (item.total || 0) / fxRate;
-          }
-          return acc;
-        },
-        { usd: 0, nio: 0 },
-      );
-
-      const paidToDateUsd = paidToDate[0]?.totalUsd ?? 0;
-      const paidToDateNio = paidToDate[0]?.totalNio ?? 0;
-
-      const receivableUsd = contractTotalsByCurrency.usd - paidToDateUsd;
-      const receivableNio = contractTotalsByCurrency.nio - paidToDateNio;
+      // Owed at month end, contract by contract: only payments of contracts
+      // still counted (not deleted/cancelled) and never below zero — the old
+      // all-payments-minus-all-contracts total went negative.
+      const owed = await this.receivableAt(end);
+      const receivableUsd = owed.USD + owed.NIO / fxRate;
+      const receivableNio = owed.NIO + owed.USD * fxRate;
 
       const balances = { USD: 0, NIO: 0 };
       accountTotals.forEach((item) => {
@@ -450,8 +384,11 @@ export class ReportsService {
         balances[item._id as 'USD' | 'NIO'] += item.total || 0;
       });
 
+      const income = await this.incomeByCurrency(start, end);
       results.push({
         month: `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}`,
+        incomeUsd: income.USD,
+        incomeNio: income.NIO,
         totalReceivableUsd: receivableUsd,
         totalReceivableNio: receivableNio,
         totalPaidUsd: paidThisMonth[0]?.totalUsd ?? 0,
@@ -568,9 +505,77 @@ export class ReportsService {
     };
   }
 
+  /** Global USD→NIO rate: Settings first (what the app edits), then env. */
+  private async fxRate(): Promise<number> {
+    const fromSettings = await this.settingsService.getNumber('fxUsdToNio').catch(() => null);
+    if (fromSettings && fromSettings > 0) return fromSettings;
+    return this.getFxRate();
+  }
+
   private getFxRate() {
     const raw = this.config.get<string>('FX_USD_TO_NIO') ?? '36';
     const rate = Number(raw);
     return Number.isFinite(rate) && rate > 0 ? rate : 36;
+  }
+
+  /** What each live contract still owed at `end`, per contract currency. */
+  private async receivableAt(end: Date) {
+    const contracts = await this.contractModel
+      .find({
+        deletedAt: { $exists: false },
+        paymentOmittedAt: { $exists: false },
+        status: { $ne: 'cancelled' },
+        createdAt: { $lte: end },
+      })
+      .select('_id amount currency')
+      .lean();
+    const out = { USD: 0, NIO: 0 };
+    if (contracts.length === 0) return out;
+    const payments = await this.paymentModel
+      .find({ contractId: { $in: contracts.map((c) => c._id) }, paymentDate: { $lte: end } })
+      .select('contractId amount retentionAmount currency exchangeRate')
+      .lean();
+    const paid = new Map<string, number>();
+    const byId = new Map(contracts.map((c) => [c._id.toString(), c]));
+    for (const p of payments) {
+      const c = byId.get(p.contractId.toString());
+      if (!c) continue;
+      const applied = (p.amount || 0) + ((p as { retentionAmount?: number }).retentionAmount || 0);
+      const rate = (p as { exchangeRate?: number }).exchangeRate || 1;
+      const cCur = c.currency === 'NIO' ? 'NIO' : 'USD';
+      const pCur = p.currency === 'NIO' ? 'NIO' : 'USD';
+      const inContract =
+        cCur === pCur ? applied : pCur === 'NIO' ? applied / rate : applied * rate;
+      paid.set(c._id.toString(), (paid.get(c._id.toString()) || 0) + inContract);
+    }
+    for (const c of contracts) {
+      const left = Math.max(0, (c.amount || 0) - (paid.get(c._id.toString()) || 0));
+      out[c.currency === 'NIO' ? 'NIO' : 'USD'] += left;
+    }
+    return out;
+  }
+
+  /**
+   * Money that came in, per currency as received: every non-voided income
+   * transaction — contract payments, planned income, planner lines, manual.
+   * Transfers and adjustments are not income.
+   */
+  private async incomeByCurrency(start: Date, end: Date) {
+    const rows = await this.transactionModel.aggregate([
+      {
+        $match: {
+          type: 'income',
+          voidedAt: { $exists: false },
+          date: { $gte: start, $lte: end },
+        },
+      },
+      { $group: { _id: '$currency', total: { $sum: '$amount' } } },
+    ]);
+    const out = { USD: 0, NIO: 0 };
+    for (const r of rows) {
+      if (r._id === 'NIO') out.NIO += r.total || 0;
+      else out.USD += r.total || 0;
+    }
+    return out;
   }
 }

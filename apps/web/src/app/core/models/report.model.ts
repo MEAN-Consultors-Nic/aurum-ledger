@@ -31,6 +31,9 @@ export type TrendItem = {
   totalReceivableNio: number;
   totalPaidUsd: number;
   totalPaidNio: number;
+  /** Income received that month, per currency as received. */
+  incomeUsd?: number;
+  incomeNio?: number;
   balanceUsd: number;
   balanceNio: number;
 };

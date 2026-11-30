@@ -8,11 +8,13 @@ import {
   PlannedIncomeOccurrence,
   PlannedIncomeOccurrenceSchema,
 } from '../planned-incomes/schemas/planned-income-occurrence.schema';
+import { SettingsModule } from '../settings/settings.module';
 import { ReportsController } from './reports.controller';
 import { ReportsService } from './reports.service';
 
 @Module({
   imports: [
+    SettingsModule,
     MongooseModule.forFeature([
       { name: Account.name, schema: AccountSchema },
       { name: Contract.name, schema: ContractSchema },
