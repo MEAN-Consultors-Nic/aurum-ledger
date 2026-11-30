@@ -103,10 +103,10 @@ const GROUPS: Array<{ key: GroupKey; title: string; hint: string }> = [
           </p>
 
           <ul class="mt-4 divide-y divide-slate-100 rounded-lg border border-slate-200">
-            <ng-container *ngFor="let l of incomeLines(); trackBy: trackLine">
+            <ng-container *ngFor="let l of incomeLines(true); trackBy: trackLine">
               <ng-container *ngTemplateOutlet="row; context: { $implicit: l }"></ng-container>
             </ng-container>
-            <li *ngIf="incomeLines().length === 0" class="px-4 py-6 text-center text-sm text-slate-400">
+            <li *ngIf="incomeLines(true).length === 0" class="px-4 py-6 text-center text-sm text-slate-400">
               No planned income falls in this fortnight. Add what you expect below.
             </li>
           </ul>
@@ -133,10 +133,10 @@ const GROUPS: Array<{ key: GroupKey; title: string; hint: string }> = [
           <div *ngFor="let g of paymentGroups()" class="mt-4">
             <div class="mb-1.5 flex items-end justify-between">
               <div class="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">{{ g.title }}</div>
-              <div class="text-xs text-slate-500">{{ totalsLabel(groupTotals(g.key)) }}</div>
+              <div class="text-xs text-slate-500">{{ totalsLabel(groupTotals(g.key, true)) }}</div>
             </div>
             <ul class="divide-y divide-slate-100 rounded-lg border border-slate-200">
-              <ng-container *ngFor="let l of linesOfGroup(g.key, true); trackBy: trackLine">
+              <ng-container *ngFor="let l of linesOfGroup(g.key, true, true); trackBy: trackLine">
                 <ng-container *ngTemplateOutlet="row; context: { $implicit: l }"></ng-container>
               </ng-container>
             </ul>
@@ -449,8 +449,9 @@ export class FortnightWizardComponent implements OnChanges {
     return this.lines().filter((l) => !l.unplanned && l.status !== 'carried');
   }
 
-  incomeLines() {
-    return this.planLines().filter((l) => l.kind === 'income');
+  /** toPlan: hide what already happened (paid/received in its module) — nothing left to decide. */
+  incomeLines(toPlan = false) {
+    return this.planLines().filter((l) => l.kind === 'income' && (!toPlan || l.status !== 'applied'));
   }
 
   groupOf(l: PlanLine): GroupKey {
@@ -463,22 +464,25 @@ export class FortnightWizardComponent implements OnChanges {
   }
 
   /** includeLeftOut: the payments step shows unticked suggestions; the summary does not. */
-  linesOfGroup(key: GroupKey, includeLeftOut: boolean) {
+  linesOfGroup(key: GroupKey, includeLeftOut: boolean, toPlan = false) {
     return this.planLines().filter(
-      (l) => this.groupOf(l) === key && (includeLeftOut || l.status !== 'skipped'),
+      (l) =>
+        this.groupOf(l) === key &&
+        (includeLeftOut || l.status !== 'skipped') &&
+        (!toPlan || l.status !== 'applied'),
     );
   }
 
   paymentGroups() {
-    return GROUPS.filter((g) => g.key !== 'income' && this.linesOfGroup(g.key, true).length > 0);
+    return GROUPS.filter((g) => g.key !== 'income' && this.linesOfGroup(g.key, true, true).length > 0);
   }
 
   summaryGroups() {
     return GROUPS.filter((g) => this.linesOfGroup(g.key, false).length > 0);
   }
 
-  groupTotals(key: GroupKey): Totals {
-    return this.sum(this.linesOfGroup(key, false));
+  groupTotals(key: GroupKey, toPlan = false): Totals {
+    return this.sum(this.linesOfGroup(key, false, toPlan));
   }
 
   categoryRows() {
