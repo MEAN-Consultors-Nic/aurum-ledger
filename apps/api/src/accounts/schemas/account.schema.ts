@@ -8,8 +8,8 @@ export class Account {
   @Prop({ required: true })
   name: string;
 
-  @Prop({ required: true, enum: ['bank', 'paypal', 'cash', 'other'] })
-  type: 'bank' | 'paypal' | 'cash' | 'other';
+  @Prop({ required: true, enum: ['bank', 'paypal', 'cash', 'savings', 'other'] })
+  type: 'bank' | 'paypal' | 'cash' | 'savings' | 'other';
 
   @Prop({ required: true, enum: ['USD', 'NIO'] })
   currency: 'USD' | 'NIO';

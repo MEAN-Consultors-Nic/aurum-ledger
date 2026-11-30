@@ -21,6 +21,11 @@ import {
   SubscriptionOccurrenceDocument,
 } from '../subscriptions/schemas/subscription-occurrence.schema';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
+import {
+  SavingsContribution,
+  SavingsContributionDocument,
+} from '../savings-plans/schemas/savings-contribution.schema';
+import { SavingsPlansService } from '../savings-plans/savings-plans.service';
 import { FortnightPeriod, monthKey } from './fortnight-period';
 import { Currency, LineSource } from './schemas/fortnight-plan.schema';
 
@@ -32,12 +37,15 @@ export type SourceOccurrence = {
   occurrenceId: Types.ObjectId;
   sourceId: Types.ObjectId;
   name: string;
-  kind: 'income' | 'expense';
+  kind: 'income' | 'expense' | 'savings';
   amount: number;
   currency: Currency;
   date: Date;
   status: 'planned' | 'confirmed' | 'omitted';
+  /** Where the money leaves (or lands, for income). */
   accountId?: Types.ObjectId;
+  /** savings only: the account the money is set aside in. */
+  toAccountId?: Types.ObjectId;
   categoryId?: Types.ObjectId;
   paidAmount?: number;
   accountAmount?: number;
@@ -80,10 +88,13 @@ export class FortnightSourcesService {
     private readonly subscriptionOccurrenceModel: Model<SubscriptionOccurrenceDocument>,
     @InjectModel(PlannedIncomeOccurrence.name)
     private readonly incomeOccurrenceModel: Model<PlannedIncomeOccurrenceDocument>,
+    @InjectModel(SavingsContribution.name)
+    private readonly savingsOccurrenceModel: Model<SavingsContributionDocument>,
     private readonly loansService: LoansService,
     private readonly recurringExpensesService: RecurringExpensesService,
     private readonly subscriptionsService: SubscriptionsService,
     private readonly plannedIncomesService: PlannedIncomesService,
+    private readonly savingsPlansService: SavingsPlansService,
   ) {}
 
   /**
@@ -97,6 +108,7 @@ export class FortnightSourcesService {
     await this.recurringExpensesService.listOccurrences(month);
     await this.subscriptionsService.listOccurrences(month);
     await this.plannedIncomesService.listOccurrences(month);
+    await this.savingsPlansService.generateForMonth(month);
   }
 
   /**
@@ -119,7 +131,7 @@ export class FortnightSourcesService {
     }
     const filter = { $or: or };
 
-    const [loans, recurring, subscriptions, incomes] = await Promise.all([
+    const [loans, recurring, subscriptions, incomes, savings] = await Promise.all([
       this.loanOccurrenceModel
         .find(filter)
         .populate(
@@ -138,6 +150,10 @@ export class FortnightSourcesService {
       this.incomeOccurrenceModel
         .find(filter)
         .populate('plannedIncomeId', 'name isActive')
+        .lean(),
+      this.savingsOccurrenceModel
+        .find(filter)
+        .populate('planId', 'name isActive toAccountId')
         .lean(),
     ]);
 
@@ -248,6 +264,32 @@ export class FortnightSourcesService {
       });
     }
 
+    for (const occ of savings) {
+      const plan = occ.planId as unknown as Ref | null;
+      if (!plan) continue;
+      result.push({
+        source: 'savings_plan',
+        occurrenceId: occ._id,
+        sourceId: plan._id,
+        name: plan.name ?? 'Savings',
+        kind: 'savings',
+        amount: occ.amount,
+        currency: occ.currency,
+        date: occ.date,
+        status: occ.status,
+        accountId: occ.fromAccountId,
+        toAccountId: plan.toAccountId as Types.ObjectId | undefined,
+        paidAmount:
+          occ.paidAmount ??
+          (occ.status === 'confirmed' ? occ.amount : undefined),
+        accountAmount: occ.accountAmount ?? occ.paidAmount,
+        accountCurrency: occ.accountCurrency ?? occ.currency,
+        exchangeRate: occ.exchangeRate,
+        transactionId: occ.confirmedTransactionId,
+        templateInactive: plan.isActive === false,
+      });
+    }
+
     return result;
   }
 
@@ -255,7 +297,13 @@ export class FortnightSourcesService {
   async confirm(
     source: ExternalSource,
     occurrenceId: Types.ObjectId,
-    input: { amount: number; date: Date; note?: string },
+    input: {
+      amount: number;
+      date: Date;
+      note?: string;
+      /** savings_plan: the account the money left, chosen on the line. */
+      fromAccountId?: string;
+    },
     userId?: Types.ObjectId,
   ): Promise<ConfirmResult> {
     const id = occurrenceId.toString();
@@ -323,6 +371,20 @@ export class FortnightSourcesService {
           accountCurrency: occ.currency,
         };
       }
+      case 'savings_plan': {
+        const occ = await this.savingsPlansService.confirmOccurrence(id, userId, {
+          amount: input.amount,
+          paidDate: date,
+          note: input.note,
+          fromAccountId: input.fromAccountId,
+        });
+        return {
+          transactionId: occ?.confirmedTransactionId,
+          accountAmount: occ?.accountAmount,
+          accountCurrency: occ?.accountCurrency,
+          exchangeRate: occ?.exchangeRate,
+        };
+      }
       default:
         throw new BadRequestException(`Unknown source "${String(source)}"`);
     }
@@ -344,6 +406,7 @@ export class FortnightSourcesService {
       recurring_expense: this.recurringOccurrenceModel,
       subscription: this.subscriptionOccurrenceModel,
       planned_income: this.incomeOccurrenceModel,
+      savings_plan: this.savingsOccurrenceModel,
     }[source] as unknown as Model<{ status: string }> | undefined;
     if (!model) {
       throw new BadRequestException(`Unknown source "${String(source)}"`);
@@ -363,18 +426,29 @@ export class FortnightSourcesService {
       case 'planned_income':
         await this.plannedIncomesService.reactivateOccurrence(id, userId);
         break;
+      case 'savings_plan':
+        await this.savingsPlansService.reactivateOccurrence(id, userId);
+        break;
     }
     return true;
   }
 
-  /** Undoes a confirmed payment in its own module. Only loans support it. */
+  /** Undoes a confirmed payment in its own module. Loans and savings plans support it. */
   async unconfirm(
     source: ExternalSource,
     occurrenceId: Types.ObjectId,
     userId?: Types.ObjectId,
   ) {
+    if (source === 'savings_plan') {
+      return this.savingsPlansService.unconfirmOccurrence(
+        occurrenceId.toString(),
+        userId,
+      );
+    }
     if (source !== 'loan') {
-      throw new BadRequestException('Only loan payments can be undone here.');
+      throw new BadRequestException(
+        'Only loan and savings payments can be undone here.',
+      );
     }
     return this.loansService.unconfirmOccurrence(
       occurrenceId.toString(),
@@ -398,6 +472,8 @@ export class FortnightSourcesService {
         return this.subscriptionsService.omitOccurrence(id, userId);
       case 'planned_income':
         return this.plannedIncomesService.omitOccurrence(id, userId);
+      case 'savings_plan':
+        return this.savingsPlansService.omitOccurrence(id, userId);
       default:
         throw new BadRequestException(`Unknown source "${String(source)}"`);
     }

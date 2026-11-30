@@ -70,7 +70,7 @@ export class TransactionsService {
   async createTransfer(
     dto: CreateTransferDto,
     userId?: Types.ObjectId,
-    links: { planLineId?: Types.ObjectId } = {},
+    links: { planLineId?: Types.ObjectId; toAmount?: number } = {},
   ) {
     if (dto.fromAccountId === dto.toAccountId) {
       throw new BadRequestException('Transfer accounts must be different');
@@ -93,6 +93,11 @@ export class TransactionsService {
         toAmount = dto.amount * exchangeRate;
       } else if (fromAccount.currency === 'NIO' && toAccount.currency === 'USD') {
         toAmount = dto.amount / exchangeRate;
+      }
+      // The caller knows exactly what must arrive (a plan of C$3,000 paid from a
+      // dollar account): do not let rounding the dollars drift the córdobas.
+      if (links.toAmount && links.toAmount > 0) {
+        toAmount = links.toAmount;
       }
     }
 

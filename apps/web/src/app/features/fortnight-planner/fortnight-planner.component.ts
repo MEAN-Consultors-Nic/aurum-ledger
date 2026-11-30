@@ -507,9 +507,21 @@ const SECTIONS: Array<{ kind: PlanLineKind; title: string; hint: string }> = [
             </div>
           </ng-container>
           <ng-template #sourceAccount>
-            <div class="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
-              {{ f.line.kind === 'income' ? 'Into' : 'From' }} <strong>{{ f.line.accountName || 'the account set on the source' }}</strong>
-            </div>
+            <ng-container *ngIf="f.line.source === 'savings_plan'; else plainSource">
+              <div>
+                <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">From account</label>
+                <select [(ngModel)]="f.accountId" name="accountId" required class="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
+                  <option value="">Select account</option>
+                  <option *ngFor="let a of accounts" [value]="a._id" [disabled]="a._id === f.line.toAccountId">{{ a.name }} · {{ a.currency }}</option>
+                </select>
+              </div>
+              <div class="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">Saved in <strong>{{ f.line.toAccountName || 'the savings account' }}</strong> (a transfer, not an expense)</div>
+            </ng-container>
+            <ng-template #plainSource>
+              <div class="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                {{ f.line.kind === 'income' ? 'Into' : 'From' }} <strong>{{ f.line.accountName || 'the account set on the source' }}</strong>
+              </div>
+            </ng-template>
           </ng-template>
 
           <div *ngIf="conversionPreview(f) as preview" class="rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-800">{{ preview }}</div>
@@ -1180,6 +1192,8 @@ export class FortnightPlannerComponent implements OnInit, OnDestroy {
         return '/subscriptions';
       case 'planned_income':
         return '/planned-income';
+      case 'savings_plan':
+        return '/savings';
       default:
         return '/transactions';
     }
@@ -1199,7 +1213,7 @@ export class FortnightPlannerComponent implements OnInit, OnDestroy {
     return async () => {
       const ok = await this.confirmDialog.open({
         title: 'Undo',
-        message: `Void the movement of "${l.name}" (${this.fmt(l.appliedAmount ?? l.plannedAmount, l.currency)}) and put it back as pending?${l.source === 'loan' ? ' The loan balance goes back to what it was before this payment.' : ''}`,
+        message: `Void the movement of "${l.name}" (${this.fmt(l.appliedAmount ?? l.plannedAmount, l.currency)}) and put it back as pending?${l.source === 'loan' ? ' The loan balance goes back to what it was before this payment.' : ''}${l.source === 'savings_plan' ? ' The money goes back to the account it left, and the savings balance drops.' : ''}`,
         confirmText: 'Undo',
         danger: true,
       });
@@ -1255,7 +1269,7 @@ export class FortnightPlannerComponent implements OnInit, OnDestroy {
       this.api.apply(this.periodKey, f.line._id, {
         amount: Number(f.amount),
         date: f.date || undefined,
-        accountId: manual ? f.accountId || undefined : undefined,
+        accountId: manual || f.line.source === 'savings_plan' ? f.accountId || undefined : undefined,
         categoryId: manual && f.line.kind !== 'savings' ? f.categoryId || undefined : undefined,
         toAccountId: manual && f.line.kind === 'savings' ? f.toAccountId || undefined : undefined,
         note: f.note || undefined,
@@ -1268,7 +1282,7 @@ export class FortnightPlannerComponent implements OnInit, OnDestroy {
   conversionPreview(f: ApplyForm): string | null {
     if (!this.detail || !f.amount) return null;
     const accountCurrency =
-      f.line.source === 'manual'
+      f.line.source === 'manual' || f.line.source === 'savings_plan'
         ? this.accounts.find((a) => a._id === f.accountId)?.currency
         : f.line.accountCurrency ?? undefined;
     if (!accountCurrency || accountCurrency === f.line.currency) return null;
@@ -1562,6 +1576,8 @@ export class FortnightPlannerComponent implements OnInit, OnDestroy {
         return { label: 'Subscription', cls: 'bg-cyan-50 text-cyan-700' };
       case 'planned_income':
         return { label: 'Planned income', cls: 'bg-emerald-50 text-emerald-700' };
+      case 'savings_plan':
+        return { label: 'Savings plan', cls: 'bg-amber-50 text-amber-700' };
       default:
         return { label: 'Manual', cls: 'bg-slate-100 text-slate-600' };
     }

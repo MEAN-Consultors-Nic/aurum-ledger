@@ -7,8 +7,8 @@ export class UpdateAccountDto {
   name?: string;
 
   @IsOptional()
-  @IsIn(['bank', 'paypal', 'cash', 'other'])
-  type?: 'bank' | 'paypal' | 'cash' | 'other';
+  @IsIn(['bank', 'paypal', 'cash', 'savings', 'other'])
+  type?: 'bank' | 'paypal' | 'cash' | 'savings' | 'other';
 
   @IsOptional()
   @IsIn(['USD', 'NIO'])

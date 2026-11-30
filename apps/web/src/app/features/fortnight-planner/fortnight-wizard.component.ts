@@ -126,7 +126,7 @@ const GROUPS: Array<{ key: GroupKey; title: string; hint: string }> = [
         <div *ngIf="step === 2" class="px-5 py-5">
           <div class="text-base font-semibold text-slate-900">2 · What will you pay?</div>
           <p class="mt-1 text-sm text-slate-500">
-            Suggested from Loans, Recurring expenses and Subscriptions due in these days. Untick what you will not pay this
+            Suggested from Loans, Recurring expenses, Subscriptions and Savings plans due in these days. Untick what you will not pay this
             fortnight, adjust amounts, and add everything else you owe or want to set aside.
           </p>
 
@@ -573,6 +573,8 @@ export class FortnightWizardComponent implements OnChanges {
         return { label: 'Subscription', cls: 'bg-cyan-50 text-cyan-700' };
       case 'planned_income':
         return { label: 'Planned income', cls: 'bg-emerald-50 text-emerald-700' };
+      case 'savings_plan':
+        return { label: 'Savings plan', cls: 'bg-amber-50 text-amber-700' };
       default:
         return { label: l.kind === 'savings' ? 'Savings' : 'Added', cls: 'bg-slate-100 text-slate-600' };
     }

@@ -47,6 +47,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: 'Planned income', path: '/planned-income', icon: 'planned-income' },
       { label: 'Recurring expenses', path: '/recurring-expenses', icon: 'recurring-expenses' },
       { label: 'Loans', path: '/loans', icon: 'loans' },
+      { label: 'Savings', path: '/savings', icon: 'savings' },
       { label: 'Subscriptions', path: '/subscriptions', icon: 'subscriptions' },
     ],
   },

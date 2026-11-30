@@ -20,10 +20,17 @@ export class FinanceService {
     // Otherwise a soft-deleted account's transactions would inflate the dashboard's
     // 'Cash on hand' while its initial balance is excluded, causing the dashboard
     // to disagree with /accounts.
+    //
+    // Savings accounts (money set aside, e.g. a factory savings scheme) are not
+    // cash on hand: they are reported apart as `savingsUsd` / `savingsNio` and
+    // still count in net worth.
     const activeAccounts = await this.accountModel
       .find({ deletedAt: { $exists: false } })
-      .select('_id currency initialBalance');
+      .select('_id type currency initialBalance');
     const accountIds = activeAccounts.map((a) => a._id);
+    const savingsIds = new Set(
+      activeAccounts.filter((a) => a.type === 'savings').map((a) => a._id.toString()),
+    );
 
     const txTotals = await this.transactionModel.aggregate([
       {
@@ -34,7 +41,7 @@ export class FinanceService {
       },
       {
         $group: {
-          _id: '$currency',
+          _id: { accountId: '$accountId', currency: '$currency' },
           total: {
             $sum: {
               $cond: [{ $eq: ['$flow', 'in'] }, '$amount', { $multiply: ['$amount', -1] }],
@@ -45,16 +52,21 @@ export class FinanceService {
     ]);
 
     const totals: Record<'USD' | 'NIO', number> = { USD: 0, NIO: 0 };
+    const savings: Record<'USD' | 'NIO', number> = { USD: 0, NIO: 0 };
     activeAccounts.forEach((a) => {
-      totals[a.currency as 'USD' | 'NIO'] += a.initialBalance || 0;
+      const bucket = a.type === 'savings' ? savings : totals;
+      bucket[a.currency as 'USD' | 'NIO'] += a.initialBalance || 0;
     });
     txTotals.forEach((item) => {
-      totals[item._id as 'USD' | 'NIO'] += item.total || 0;
+      const bucket = savingsIds.has(String(item._id.accountId)) ? savings : totals;
+      bucket[item._id.currency as 'USD' | 'NIO'] += item.total || 0;
     });
 
     return {
       balanceUsd: totals.USD,
       balanceNio: totals.NIO,
+      savingsUsd: savings.USD,
+      savingsNio: savings.NIO,
     };
   }
 

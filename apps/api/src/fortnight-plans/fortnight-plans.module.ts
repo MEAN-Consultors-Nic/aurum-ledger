@@ -20,6 +20,11 @@ import {
   RecurringExpenseOccurrence,
   RecurringExpenseOccurrenceSchema,
 } from '../recurring-expenses/schemas/recurring-expense-occurrence.schema';
+import { SavingsPlansModule } from '../savings-plans/savings-plans.module';
+import {
+  SavingsContribution,
+  SavingsContributionSchema,
+} from '../savings-plans/schemas/savings-contribution.schema';
 import { SettingsModule } from '../settings/settings.module';
 import {
   SubscriptionOccurrence,
@@ -45,6 +50,7 @@ import {
     LoansModule,
     PlannedIncomesModule,
     RecurringExpensesModule,
+    SavingsPlansModule,
     SettingsModule,
     SubscriptionsModule,
     TransactionsModule,
@@ -65,6 +71,10 @@ import {
       {
         name: PlannedIncomeOccurrence.name,
         schema: PlannedIncomeOccurrenceSchema,
+      },
+      {
+        name: SavingsContribution.name,
+        schema: SavingsContributionSchema,
       },
     ]),
   ],

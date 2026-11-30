@@ -1,6 +1,9 @@
 export type FinanceOverview = {
   balanceUsd: number;
   balanceNio: number;
+  /** Savings accounts, kept out of the balances above. */
+  savingsUsd?: number;
+  savingsNio?: number;
 };
 
 export type FinanceByCategoryItem = {

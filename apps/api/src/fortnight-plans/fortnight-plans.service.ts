@@ -506,13 +506,14 @@ export class FortnightPlansService {
 
     if (line.source !== 'manual') {
       // The schedule belongs to its module; only what is planned for this fortnight is ours.
+      // A savings plan line also lets you pick, per fortnight, the account the money leaves.
       const forbidden = (
         [
           'kind',
           'name',
           'currency',
           'categoryId',
-          'accountId',
+          ...(line.source === 'savings_plan' ? [] : (['accountId'] as const)),
           'toAccountId',
           'dueDate',
         ] as const
@@ -521,6 +522,10 @@ export class FortnightPlansService {
         throw new BadRequestException(
           `This line comes from ${this.sourceLabel(line.source)}. Change ${forbidden.join(', ')} there; here you can only adjust the planned amount and the note.`,
         );
+      }
+      if (line.source === 'savings_plan' && dto.accountId !== undefined) {
+        await this.assertReferences({ kind: 'savings', accountId: dto.accountId, toAccountId: line.toAccountId?.toString() });
+        set['lines.$.accountId'] = oid(dto.accountId);
       }
     } else {
       await this.assertReferences({ ...dto, kind: dto.kind ?? line.kind });
@@ -659,6 +664,9 @@ export class FortnightPlansService {
       'lines.$.note': note,
       'lines.$.updatedBy': userId,
     };
+    if (line.source === 'savings_plan' && execute.accountId) {
+      set['lines.$.accountId'] = execute.accountId;
+    }
     if (line.source === 'manual') {
       if (execute.accountId) set['lines.$.accountId'] = execute.accountId;
       if (execute.categoryId) set['lines.$.categoryId'] = execute.categoryId;
@@ -728,10 +736,10 @@ export class FortnightPlansService {
     if (line.status !== 'applied') {
       throw new BadRequestException('Only applied lines can be undone.');
     }
-    if (line.source === 'loan') {
+    if (line.source === 'loan' || line.source === 'savings_plan') {
       // The loans module owns the balance: it rolls it back and voids the movement.
       if (!line.sourceOccurrenceId) {
-        throw new BadRequestException('This loan line has no payment to undo.');
+        throw new BadRequestException('This line has no payment to undo.');
       }
       await this.claim(plan._id, line._id, 'applied', userId);
       try {
@@ -1192,6 +1200,8 @@ export class FortnightPlansService {
         return 'Subscriptions';
       case 'planned_income':
         return 'Planned income';
+      case 'savings_plan':
+        return 'Savings plans';
       default:
         return 'the planner';
     }
@@ -1305,7 +1315,9 @@ export class FortnightPlansService {
           'This line lost its link to the schedule. Sync the fortnight.',
         );
       }
+      const isSavingsPlan = line.source === 'savings_plan';
       if (
+        !isSavingsPlan &&
         input.accountId &&
         line.accountId &&
         input.accountId !== line.accountId.toString()
@@ -1316,8 +1328,15 @@ export class FortnightPlansService {
       }
       const source = line.source;
       const occurrenceId = line.sourceOccurrenceId;
+      // A savings plan line is paid from whichever account is chosen on the line.
+      const fromAccountId = isSavingsPlan
+        ? (input.accountId ?? line.accountId?.toString())
+        : undefined;
+      if (isSavingsPlan && !fromAccountId) {
+        throw new BadRequestException('Choose the account the money came from.');
+      }
       return {
-        accountId: undefined as Types.ObjectId | undefined,
+        accountId: fromAccountId ? oid(fromAccountId) : (undefined as Types.ObjectId | undefined),
         categoryId: undefined as Types.ObjectId | undefined,
         toAccountId: undefined as Types.ObjectId | undefined,
         run: async () => {
@@ -1327,7 +1346,12 @@ export class FortnightPlansService {
           return this.sources.confirm(
             source,
             occurrenceId,
-            { amount: input.amount, date: input.date, note: input.note },
+            {
+              amount: input.amount,
+              date: input.date,
+              note: input.note,
+              fromAccountId,
+            },
             userId,
           );
         },
@@ -1778,6 +1802,16 @@ export class FortnightPlansService {
         ) {
           set['lines.$.dueDate'] = occ.date;
         }
+        if (occ.source === 'savings_plan') {
+          // The savings account follows the plan; the paying account is the
+          // user's per-line choice and only fills in when it was never set.
+          if (occ.toAccountId?.toString() !== line.toAccountId?.toString()) {
+            set['lines.$.toAccountId'] = occ.toAccountId;
+          }
+          if (!line.accountId && occ.accountId) {
+            set['lines.$.accountId'] = occ.accountId;
+          }
+        }
         if (
           occ.meta &&
           JSON.stringify(occ.meta) !== JSON.stringify(line.meta ?? {})
@@ -1869,6 +1903,10 @@ export class FortnightPlansService {
     occ: SourceOccurrence,
   ): Record<string, unknown> {
     return {
+      // A contribution confirmed in Savings may have left another account than the default.
+      ...(occ.source === 'savings_plan' && occ.accountId
+        ? { 'lines.$.accountId': occ.accountId }
+        : {}),
       'lines.$.status': 'applied',
       'lines.$.appliedAmount': round2(occ.paidAmount ?? occ.amount),
       'lines.$.appliedAccountAmount': occ.accountAmount,
@@ -1890,6 +1928,7 @@ export class FortnightPlansService {
       name: occ.name,
       categoryId: occ.categoryId,
       accountId: occ.accountId,
+      toAccountId: occ.toAccountId,
       plannedAmount: round2(occ.amount),
       currency: occ.currency,
       amountOverridden: false,
@@ -2173,7 +2212,9 @@ export class FortnightPlansService {
           overdue: open && !!line.dueDate && new Date(line.dueDate) < today,
           canUndo:
             line.status === 'applied' &&
-            (line.source === 'manual' || line.source === 'loan'),
+            (line.source === 'manual' ||
+              line.source === 'loan' ||
+              line.source === 'savings_plan'),
         };
       });
 

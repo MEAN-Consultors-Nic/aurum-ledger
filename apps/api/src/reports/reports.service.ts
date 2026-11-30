@@ -311,6 +311,11 @@ export class ReportsService {
       balanceNio: number;
     }> = [];
 
+    // Savings accounts are not cash on hand (same rule as the dashboard card).
+    const savingsAccountIds = (
+      await this.accountModel.find({ type: 'savings' }).select('_id').lean()
+    ).map((a) => a._id);
+
     for (let offset = totalMonths - 1; offset >= 0; offset -= 1) {
       const cursor = new Date(now.getFullYear(), now.getMonth() - offset, 1);
       const start = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
@@ -351,11 +356,17 @@ export class ReportsService {
           },
         ]),
         this.accountModel.aggregate([
-          { $match: { deletedAt: { $exists: false } } },
+          { $match: { deletedAt: { $exists: false }, type: { $ne: 'savings' } } },
           { $group: { _id: '$currency', total: { $sum: '$initialBalance' } } },
         ]),
         this.transactionModel.aggregate([
-          { $match: { date: { $lte: end }, voidedAt: { $exists: false } } },
+          {
+            $match: {
+              date: { $lte: end },
+              voidedAt: { $exists: false },
+              accountId: { $nin: savingsAccountIds },
+            },
+          },
           {
             $group: {
               _id: '$currency',

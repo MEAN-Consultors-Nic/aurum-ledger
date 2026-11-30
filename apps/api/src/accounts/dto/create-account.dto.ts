@@ -5,8 +5,8 @@ export class CreateAccountDto {
   @IsString()
   name: string;
 
-  @IsIn(['bank', 'paypal', 'cash', 'other'])
-  type: 'bank' | 'paypal' | 'cash' | 'other';
+  @IsIn(['bank', 'paypal', 'cash', 'savings', 'other'])
+  type: 'bank' | 'paypal' | 'cash' | 'savings' | 'other';
 
   @IsIn(['USD', 'NIO'])
   currency: 'USD' | 'NIO';

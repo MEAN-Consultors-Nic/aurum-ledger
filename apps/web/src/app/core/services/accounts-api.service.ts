@@ -20,7 +20,7 @@ export class AccountsApiService {
 
   create(payload: {
     name: string;
-    type: 'bank' | 'paypal' | 'cash' | 'other';
+    type: 'bank' | 'paypal' | 'cash' | 'savings' | 'other';
     currency: 'USD' | 'NIO';
     bankName?: string;
     initialBalance?: number;

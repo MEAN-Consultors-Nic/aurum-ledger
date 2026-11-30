@@ -11,6 +11,7 @@ export const LINE_SOURCES = [
   'recurring_expense',
   'subscription',
   'planned_income',
+  'savings_plan',
 ] as const;
 export type LineSource = (typeof LINE_SOURCES)[number];
 
@@ -43,7 +44,7 @@ export class FortnightPlanLine {
   @Prop({ type: String, required: true, enum: LINE_SOURCES, default: 'manual' })
   source: LineSource;
 
-  /** The loan / recurring expense / subscription / planned income behind the line. */
+  /** The loan / recurring expense / subscription / planned income / savings plan behind the line. */
   @Prop({ type: Types.ObjectId })
   sourceId?: Types.ObjectId;
 

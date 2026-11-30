@@ -3,7 +3,7 @@ export type Currency = 'USD' | 'NIO';
 export type Money = { USD: number; NIO: number; totalUsd: number; totalNio: number };
 
 export type PlanLineKind = 'income' | 'expense' | 'savings';
-export type PlanLineSource = 'manual' | 'loan' | 'recurring_expense' | 'subscription' | 'planned_income';
+export type PlanLineSource = 'manual' | 'loan' | 'recurring_expense' | 'subscription' | 'planned_income' | 'savings_plan';
 export type PlanLineStatus = 'planned' | 'applying' | 'applied' | 'skipped' | 'carried';
 
 export type PlanLine = {

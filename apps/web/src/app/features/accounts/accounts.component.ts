@@ -228,6 +228,7 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
                 <option value="bank">Bank</option>
                 <option value="paypal">PayPal</option>
                 <option value="cash">Cash</option>
+                <option value="savings">Savings</option>
                 <option value="other">Other</option>
               </select>
             </div>
@@ -581,6 +582,9 @@ export class AccountsComponent implements OnInit {
     }
     if (type === 'cash') {
       return 'Cash';
+    }
+    if (type === 'savings') {
+      return 'Savings';
     }
     return 'Other';
   }

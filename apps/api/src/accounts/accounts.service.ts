@@ -124,7 +124,7 @@ export class AccountsService {
     return account;
   }
 
-  private async getCurrentBalance(account: AccountDocument) {
+  async getCurrentBalance(account: AccountDocument) {
     const totals = await this.transactionModel.aggregate([
       { $match: { accountId: account._id, voidedAt: { $exists: false } } },
       {

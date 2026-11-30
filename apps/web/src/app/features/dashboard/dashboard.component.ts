@@ -141,7 +141,7 @@ type CashflowChartOptions = {
           <div class="flex items-center justify-between">
             <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Cash on hand</div>
             <span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
-              {{ accounts.length }} {{ accounts.length === 1 ? 'account' : 'accounts' }}
+              {{ cashAccountCount() }} {{ cashAccountCount() === 1 ? 'account' : 'accounts' }}
             </span>
           </div>
           <div class="mt-3 flex items-baseline gap-2">
@@ -160,6 +160,9 @@ type CashflowChartOptions = {
               <div class="font-semibold text-slate-900">{{ formatNumber(balanceNio()) }}</div>
             </div>
           </div>
+          <a *ngIf="hasSavings()" routerLink="/savings" class="mt-2 block truncate text-[11px] text-slate-500 hover:text-slate-900">
+            Set aside in savings: <span class="font-semibold text-slate-700">{{ savingsLabel() }}</span> · not counted here
+          </a>
         </article>
 
         <!-- This month income -->
@@ -698,6 +701,18 @@ export class DashboardComponent implements OnInit {
   balanceUsd() {
     return this.financeOverview?.balanceUsd ?? 0;
   }
+  /** Savings accounts are money set aside, not cash on hand. */
+  cashAccountCount() {
+    return this.accounts.filter((a) => a.type !== 'savings').length;
+  }
+  hasSavings() {
+    return (this.financeOverview?.savingsUsd ?? 0) !== 0 || (this.financeOverview?.savingsNio ?? 0) !== 0;
+  }
+  savingsLabel() {
+    const usd = this.financeOverview?.savingsUsd ?? 0;
+    const nio = this.financeOverview?.savingsNio ?? 0;
+    return [nio ? `C$${this.formatNumber(nio)}` : '', usd ? `$${this.formatNumber(usd)}` : ''].filter(Boolean).join(' + ');
+  }
   balanceNio() {
     return this.financeOverview?.balanceNio ?? 0;
   }
@@ -983,6 +998,7 @@ export class DashboardComponent implements OnInit {
     if (type === 'bank') return 'BK';
     if (type === 'paypal') return 'PP';
     if (type === 'cash') return '$';
+    if (type === 'savings') return 'SV';
     return '··';
   }
   accountBadgeClass(type: string) {
@@ -993,6 +1009,8 @@ export class DashboardComponent implements OnInit {
         return 'bg-sky-50 text-sky-700';
       case 'cash':
         return 'bg-emerald-50 text-emerald-700';
+      case 'savings':
+        return 'bg-amber-50 text-amber-700';
       default:
         return 'bg-slate-100 text-slate-700';
     }
