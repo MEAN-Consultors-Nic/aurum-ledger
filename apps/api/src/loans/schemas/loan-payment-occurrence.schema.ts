@@ -85,6 +85,10 @@ export class LoanPaymentOccurrence {
   @Prop({ default: false })
   payoffCreated?: boolean;
 
+  /** The payoff reused an omitted payment on the same day; undo omits it again. */
+  @Prop({ default: false })
+  payoffReopenedOmitted?: boolean;
+
   /** Balance (and period interest) forgiven because less than the total was paid. */
   @Prop({ min: 0, default: 0 })
   writtenOff?: number;

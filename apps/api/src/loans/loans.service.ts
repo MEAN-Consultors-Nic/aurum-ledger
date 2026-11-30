@@ -605,7 +605,7 @@ export class LoansService {
       loanId: loan._id,
       accountId: account._id,
       categoryId: loan.categoryId,
-      date: utcDay(paidDate),
+      date: await this.freeOccurrenceDate(loan._id, utcDay(paidDate)),
       amount,
       currency: loan.currency,
       status: 'planned',
@@ -963,6 +963,20 @@ export class LoansService {
       adhoc: { $ne: true },
     });
     let occurrence = pickInstallmentForFortnight(plannedOnes, paidDate);
+    // One payment per loan per day: an omitted one on the payoff day is
+    // reused (and omitted again on undo) instead of colliding with it.
+    let reopenedOmitted = false;
+    if (!occurrence) {
+      const omittedSameDay = await this.occurrenceModel.findOneAndUpdate(
+        { loanId: loan._id, date: this.atMidnight(paidDate), status: 'omitted' },
+        { $set: { status: 'planned', amount: balanceBefore } },
+        { new: true },
+      );
+      if (omittedSameDay) {
+        occurrence = omittedSameDay;
+        reopenedOmitted = true;
+      }
+    }
     const created = !occurrence;
     if (!occurrence) {
       const settledCount = await this.occurrenceModel.countDocuments({
@@ -973,7 +987,7 @@ export class LoansService {
         loanId: loan._id,
         accountId: account._id,
         categoryId: loan.categoryId,
-        date: this.atMidnight(paidDate),
+        date: await this.freeOccurrenceDate(loan._id, this.atMidnight(paidDate)),
         amount: balanceBefore,
         currency: loan.currency,
         status: 'planned',
@@ -1022,7 +1036,10 @@ export class LoansService {
       if (created) {
         await this.occurrenceModel.deleteOne({ _id: occurrence._id });
       } else {
-        await this.occurrenceModel.updateOne({ _id: occurrence._id }, { $set: { status: 'planned' } });
+        await this.occurrenceModel.updateOne(
+          { _id: occurrence._id },
+          { $set: { status: reopenedOmitted ? 'omitted' : 'planned' } },
+        );
       }
       throw err;
     }
@@ -1033,6 +1050,7 @@ export class LoansService {
         $set: {
           payoff: true,
           payoffCreated: created,
+          payoffReopenedOmitted: reopenedOmitted,
           paidAmount,
           balanceBefore,
           balanceAfter: 0,
@@ -1068,6 +1086,21 @@ export class LoansService {
   }
 
   /** Undoes the payoff of a loan: same rules as undoing any payment. */
+  /**
+   * (loanId, date) is unique. An extra payment on a day that already holds
+   * one is stored a few milliseconds later — same day everywhere it shows.
+   */
+  private async freeOccurrenceDate(loanId: Types.ObjectId, day: Date): Promise<Date> {
+    const taken = await this.occurrenceModel
+      .find({ loanId, date: { $gte: day, $lt: new Date(day.getTime() + 1000) } })
+      .select('date')
+      .lean();
+    const used = new Set(taken.map((t) => new Date(t.date).getTime()));
+    let t = day.getTime();
+    while (used.has(t)) t += 1;
+    return new Date(t);
+  }
+
   async undoPayoff(id: string, userId?: Types.ObjectId) {
     const loan = await this.loanModel.findById(id);
     if (!loan) {
@@ -1255,6 +1288,8 @@ export class LoansService {
           interestCapitalized: 0,
           payoff: false,
           payoffCreated: false,
+          payoffReopenedOmitted: false,
+          ...(occurrence.payoffReopenedOmitted ? { status: 'omitted' } : {}),
           writtenOff: 0,
           accountId: loan.accountId,
         },
