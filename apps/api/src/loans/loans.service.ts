@@ -9,6 +9,7 @@ import { TransactionsService } from '../transactions/transactions.service';
 import { ConfirmLoanPaymentDto } from './dto/confirm-occurrence.dto';
 import { CreateLoanDto } from './dto/create-loan.dto';
 import { FilterLoanDto } from './dto/filter-loan.dto';
+import { PayoffLoanDto } from './dto/payoff-loan.dto';
 import { LoanProjectionQueryDto } from './dto/projection-query.dto';
 import { UpdateLoanDto } from './dto/update-loan.dto';
 import { Loan, LoanDocument } from './schemas/loan.schema';
@@ -294,6 +295,209 @@ export class LoansService {
     return this.occurrenceModel.findById(occurrence._id);
   }
 
+  /**
+   * Pays the loan off in one payment. The interest for the period is covered
+   * first, as with any payment, then the capital. Paying less than what is
+   * owed writes the rest off (a negotiated discount); paying more counts the
+   * excess as interest/charges. The next scheduled payment is used when there
+   * is one, so a fortnight plan that holds it sees it paid.
+   */
+  async payoff(id: string, dto: PayoffLoanDto, userId?: Types.ObjectId) {
+    const loan = await this.loanModel.findById(id);
+    if (!loan) {
+      throw new NotFoundException('Loan not found');
+    }
+    if (loan.status !== 'active' || money(loan.currentBalance) <= 0) {
+      throw new BadRequestException('Only a loan that still has a balance can be paid off');
+    }
+    const paidAmount = money(dto.paidAmount);
+    if (paidAmount <= 0) {
+      throw new BadRequestException('The amount paid must be greater than zero');
+    }
+
+    const account = await this.accountsService.findById(dto.accountId);
+
+    // Claim the loan, so two clicks cannot pay it off twice. A claim older
+    // than two minutes is a crashed attempt and can be taken over.
+    const now = new Date();
+    const claim = await this.loanModel.updateOne(
+      {
+        _id: loan._id,
+        status: 'active',
+        $or: [
+          { payoffStartedAt: { $exists: false } },
+          { payoffStartedAt: null },
+          { payoffStartedAt: { $lt: new Date(now.getTime() - 2 * 60 * 1000) } },
+        ],
+      },
+      { $set: { payoffStartedAt: now } },
+    );
+    if (claim.modifiedCount === 0) {
+      throw new BadRequestException('This loan is already being paid off');
+    }
+    try {
+      return await this.recordPayoff(loan._id.toString(), dto, account, userId);
+    } finally {
+      await this.loanModel.updateOne({ _id: loan._id }, { $unset: { payoffStartedAt: '' } });
+    }
+  }
+
+  private async recordPayoff(
+    loanId: string,
+    dto: PayoffLoanDto,
+    account: Awaited<ReturnType<AccountsService['findById']>>,
+    userId?: Types.ObjectId,
+  ) {
+    // Re-read under the claim: the balance may have moved since.
+    const loan = await this.loanModel.findById(loanId);
+    if (!loan || loan.status !== 'active' || money(loan.currentBalance) <= 0) {
+      throw new BadRequestException('Only a loan that still has a balance can be paid off');
+    }
+    const paidAmount = money(dto.paidAmount);
+    const paidDate = dto.paidDate ? new Date(dto.paidDate) : new Date();
+    const balanceBefore = money(loan.currentBalance);
+    const interestDue = this.interestFor(loan, balanceBefore);
+
+    const interestOnPeriod = Math.min(paidAmount, interestDue);
+    const principalPaid = money(Math.min(paidAmount - interestOnPeriod, balanceBefore));
+    const extra = money(paidAmount - interestOnPeriod - principalPaid);
+    const interestPaid = money(interestOnPeriod + extra);
+    const writtenOff = money(balanceBefore - principalPaid + (interestDue - interestOnPeriod));
+
+    const rate = await this.fxRate();
+    const accountAmount = this.convert(paidAmount, loan.currency, account.currency, rate);
+
+    // Use the scheduled payment closest to the payoff date (the one a
+    // fortnight plan most likely holds); otherwise create one for it.
+    const plannedOnes = await this.occurrenceModel.find({ loanId: loan._id, status: 'planned' });
+    let occurrence =
+      plannedOnes.sort(
+        (x, y) =>
+          Math.abs(x.date.getTime() - paidDate.getTime()) -
+          Math.abs(y.date.getTime() - paidDate.getTime()),
+      )[0] ?? null;
+    const created = !occurrence;
+    if (!occurrence) {
+      const settledCount = await this.occurrenceModel.countDocuments({
+        loanId: loan._id,
+        status: { $in: ['confirmed', 'omitted'] },
+      });
+      occurrence = await this.occurrenceModel.create({
+        loanId: loan._id,
+        accountId: account._id,
+        categoryId: loan.categoryId,
+        date: this.atMidnight(paidDate),
+        amount: balanceBefore,
+        currency: loan.currency,
+        status: 'planned',
+        sequence: settledCount + 1,
+      });
+    }
+
+    // Claim it, so a second click cannot pay the same loan off twice.
+    const claimed = await this.occurrenceModel.updateOne(
+      { _id: occurrence._id, status: 'planned' },
+      { $set: { status: 'confirmed', updatedBy: userId } },
+    );
+    if (claimed.modifiedCount === 0) {
+      throw new BadRequestException('This loan is already being paid off');
+    }
+
+    const parts = ['payoff'];
+    if (loan.kind === 'interest_bearing' || extra > 0) {
+      parts.push(`interest ${interestPaid.toFixed(2)}`, `principal ${principalPaid.toFixed(2)}`);
+    }
+    if (writtenOff > 0) parts.push(`written off ${writtenOff.toFixed(2)}`);
+    if (account.currency !== loan.currency) {
+      parts.push(
+        `${loan.currency} ${paidAmount.toFixed(2)} settled as ${account.currency} ${accountAmount.toFixed(2)} at ${rate}`,
+      );
+    }
+
+    let transaction;
+    try {
+      transaction = await this.transactionsService.create(
+        {
+          type: 'expense',
+          accountId: account._id.toString(),
+          categoryId: loan.categoryId.toString(),
+          amount: accountAmount,
+          currency: account.currency,
+          exchangeRate: account.currency === loan.currency ? undefined : rate,
+          date: paidDate.toISOString(),
+          reference: `Loan payoff: ${loan.name}`,
+          notes: [dto.note, parts.join(' · ')].filter(Boolean).join(' — '),
+        },
+        userId,
+      );
+    } catch (err) {
+      // Nothing moved: give the payment back to the schedule.
+      if (created) {
+        await this.occurrenceModel.deleteOne({ _id: occurrence._id });
+      } else {
+        await this.occurrenceModel.updateOne({ _id: occurrence._id }, { $set: { status: 'planned' } });
+      }
+      throw err;
+    }
+
+    await this.occurrenceModel.updateOne(
+      { _id: occurrence._id },
+      {
+        $set: {
+          payoff: true,
+          payoffCreated: created,
+          paidAmount,
+          balanceBefore,
+          balanceAfter: 0,
+          interestDue,
+          interestPaid,
+          principalPaid,
+          interestCapitalized: 0,
+          writtenOff,
+          accountId: account._id,
+          accountCurrency: account.currency,
+          accountAmount,
+          exchangeRate: account.currency === loan.currency ? 1 : rate,
+          note: dto.note,
+          confirmedTransactionId: transaction._id,
+        },
+      },
+    );
+
+    loan.currentBalance = 0;
+    loan.interestPaidTotal = money(loan.interestPaidTotal + interestPaid);
+    loan.principalPaidTotal = money(loan.principalPaidTotal + principalPaid);
+    loan.payoffAmount = paidAmount;
+    loan.payoffWrittenOff = writtenOff;
+    loan.status = 'settled';
+    loan.settledAt = paidDate;
+    loan.isActive = false;
+    loan.payoffStartedAt = undefined;
+    loan.updatedBy = userId;
+    await loan.save();
+    await this.occurrenceModel.deleteMany({ loanId: loan._id, status: 'planned' });
+
+    return this.findById(loan._id.toString());
+  }
+
+  /** Undoes the payoff of a loan: same rules as undoing any payment. */
+  async undoPayoff(id: string, userId?: Types.ObjectId) {
+    const loan = await this.loanModel.findById(id);
+    if (!loan) {
+      throw new NotFoundException('Loan not found');
+    }
+    const occurrence = await this.occurrenceModel.findOne({
+      loanId: loan._id,
+      status: 'confirmed',
+      payoff: true,
+    });
+    if (!occurrence) {
+      throw new BadRequestException('This loan has no payoff to undo');
+    }
+    await this.unconfirmOccurrence(occurrence._id.toString(), userId);
+    return this.findById(id);
+  }
+
   async omitOccurrence(id: string, userId?: Types.ObjectId) {
     const occurrence = await this.occurrenceModel.findById(id);
     if (!occurrence) {
@@ -397,8 +601,27 @@ export class LoansService {
       loan.isActive = true;
       loan.settledAt = undefined;
     }
+    if (occurrence.payoff) {
+      loan.payoffAmount = undefined;
+      loan.payoffWrittenOff = undefined;
+    }
     loan.updatedBy = userId;
     await loan.save();
+
+    if (occurrence.payoff && occurrence.payoffCreated) {
+      // It only existed to hold the payoff: not a payment on the schedule.
+      await this.occurrenceModel.deleteOne({ _id: occurrence._id });
+      if (transactionId) {
+        const tx = await this.transactionsService
+          .findById(transactionId.toString())
+          .catch(() => null);
+        if (tx && !tx.voidedAt) {
+          await this.transactionsService.void(transactionId.toString(), userId);
+        }
+      }
+      await this.afterBalanceChange(loan);
+      return null;
+    }
 
     if (loan.kind === 'interest_bearing') {
       // The next payment was sized on the balance this one left; it is
@@ -426,6 +649,10 @@ export class LoansService {
           interestPaid: 0,
           principalPaid: 0,
           interestCapitalized: 0,
+          payoff: false,
+          payoffCreated: false,
+          writtenOff: 0,
+          accountId: loan.accountId,
         },
         $unset: {
           paidAmount: '',

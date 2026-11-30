@@ -10,6 +10,7 @@ import { CreateLoanDto } from './dto/create-loan.dto';
 import { FilterLoanDto } from './dto/filter-loan.dto';
 import { LoanMaintenanceDto } from './dto/maintenance.dto';
 import { LoanOccurrenceQueryDto } from './dto/occurrence-query.dto';
+import { PayoffLoanDto } from './dto/payoff-loan.dto';
 import { LoanProjectionQueryDto } from './dto/projection-query.dto';
 import { UpdateLoanDto } from './dto/update-loan.dto';
 import { LoansService } from './loans.service';
@@ -79,6 +80,18 @@ export class LoansController {
   @Get(':id')
   findById(@Param('id') id: string) {
     return this.loansService.findById(id);
+  }
+
+  /** Pays the loan off in full: records the payment and settles it. */
+  @Post(':id/payoff')
+  payoff(@Param('id') id: string, @Body() dto: PayoffLoanDto, @CurrentUser() user: RequestUser) {
+    return this.loansService.payoff(id, dto, user?._id);
+  }
+
+  /** Undoes a payoff: voids its movement and puts the balance back. */
+  @Post(':id/payoff/undo')
+  undoPayoff(@Param('id') id: string, @CurrentUser() user: RequestUser) {
+    return this.loansService.undoPayoff(id, user?._id);
   }
 
   @Get(':id/schedule')

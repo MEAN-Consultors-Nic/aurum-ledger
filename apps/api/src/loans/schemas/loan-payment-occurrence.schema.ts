@@ -76,6 +76,19 @@ export class LoanPaymentOccurrence {
   @Prop()
   note?: string;
 
+  // --- payoff ---
+  /** This payment paid the loan off in full ("cancelado"). */
+  @Prop({ default: false })
+  payoff?: boolean;
+
+  /** The payoff had no scheduled payment to use, so this one was created for it. */
+  @Prop({ default: false })
+  payoffCreated?: boolean;
+
+  /** Balance (and period interest) forgiven because less than the total was paid. */
+  @Prop({ min: 0, default: 0 })
+  writtenOff?: number;
+
   @Prop({ type: Types.ObjectId, ref: 'Transaction' })
   confirmedTransactionId?: Types.ObjectId;
 

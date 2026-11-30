@@ -37,6 +37,15 @@ export class LoansApiService {
     return this.http.delete<LoanItem>(`${environment.apiUrl}/loans/${id}`);
   }
 
+  /** Pays the loan off in full (amount in the debt's currency). */
+  payoff(id: string, payload: { paidAmount: number; accountId: string; paidDate?: string; note?: string }) {
+    return this.http.post<LoanItem>(`${environment.apiUrl}/loans/${id}/payoff`, payload);
+  }
+
+  undoPayoff(id: string) {
+    return this.http.post<LoanItem>(`${environment.apiUrl}/loans/${id}/payoff/undo`, {});
+  }
+
   /** History plus, for an open-payment loan, a simulation of what follows. */
   schedule(id: string, paymentPerPeriod?: number) {
     let httpParams = new HttpParams();

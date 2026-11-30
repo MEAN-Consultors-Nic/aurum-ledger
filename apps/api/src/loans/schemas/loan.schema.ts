@@ -97,6 +97,18 @@ export class Loan {
   @Prop()
   settledAt?: Date;
 
+  /** What was handed over when the loan was paid off in one go. */
+  @Prop({ min: 0 })
+  payoffAmount?: number;
+
+  /** Part of the balance forgiven at payoff (paid less than was owed). */
+  @Prop({ min: 0 })
+  payoffWrittenOff?: number;
+
+  /** Set while a payoff is being recorded, so two clicks cannot pay twice. */
+  @Prop()
+  payoffStartedAt?: Date;
+
   /** Set when the outstanding balance was corrected by hand. */
   @Prop()
   rebaselinedAt?: Date;

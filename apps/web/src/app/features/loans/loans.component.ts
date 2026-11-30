@@ -308,6 +308,10 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
                   · {{ formatMoney(s.interestPaidTotal, s.currency) }} paid in interest
                 </span>
               </div>
+              <div *ngIf="s.status === 'settled' && s.payoffAmount" class="mt-1 text-[11px] font-medium text-emerald-700">
+                Paid off {{ s.settledAt ? 'on ' + formatShortDate(s.settledAt) : '' }} with {{ formatMoney(s.payoffAmount, s.currency) }}
+                <span *ngIf="s.payoffWrittenOff" class="text-slate-500">· {{ formatMoney(s.payoffWrittenOff, s.currency) }} forgiven</span>
+              </div>
             </div>
             <div class="text-right md:min-w-32">
               <div class="text-[10px] uppercase tracking-wide text-slate-400">Balance owed</div>
@@ -832,6 +836,115 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
       </div>
     </div>
 
+    <!-- PAYOFF MODAL -->
+    <div
+      *ngIf="payoff"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4 py-8"
+    >
+      <div class="max-h-full w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+        <div class="flex items-center justify-between">
+          <div class="text-lg font-semibold">Pay off loan</div>
+          <button class="text-slate-400" (click)="payoff = null">X</button>
+        </div>
+        <div class="mt-1 text-sm text-slate-500">
+          {{ payoff.loan.name }} · records the final payment and marks the loan as settled.
+        </div>
+
+        <div class="mt-4 rounded-lg bg-slate-50 px-4 py-3 text-sm">
+          <div class="flex justify-between">
+            <span class="text-slate-500">Balance owed</span>
+            <span class="font-semibold text-slate-900">{{ formatMoney(payoff.loan.currentBalance, payoff.loan.currency) }}</span>
+          </div>
+          <div *ngIf="payoff.loan.kind === 'interest_bearing'" class="mt-1 flex justify-between">
+            <span class="text-slate-500">Interest this period ({{ payoff.loan.interestRatePercent }}%)</span>
+            <span class="font-semibold text-slate-900">{{ formatMoney(payoff.loan.nextInterestDue, payoff.loan.currency) }}</span>
+          </div>
+          <div class="mt-2 flex justify-between border-t border-slate-200 pt-2">
+            <span class="text-slate-500">Total to settle</span>
+            <button type="button" class="font-semibold text-sky-700 hover:underline"
+              (click)="payoff.amount = payoffTotal(payoff.loan)" title="Use this amount">
+              {{ formatMoney(payoffTotal(payoff.loan), payoff.loan.currency) }}
+            </button>
+          </div>
+        </div>
+
+        <div class="mt-4 grid grid-cols-2 gap-3">
+          <div class="col-span-2 sm:col-span-1">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Amount paid ({{ symbol(payoff.loan.currency) }})
+            </label>
+            <input type="number" step="0.01" min="0" [(ngModel)]="payoff.amount"
+              class="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+          </div>
+          <div class="col-span-2 sm:col-span-1">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">Date</label>
+            <input type="date" [(ngModel)]="payoff.date"
+              class="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+          </div>
+          <div class="col-span-2">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">Paid from (account / payment method)</label>
+            <select [(ngModel)]="payoff.accountId"
+              class="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+              <option value="" disabled>Choose the account the money came from</option>
+              <option *ngFor="let a of accounts" [value]="a._id">
+                {{ a.name }} · {{ accountTypeLabel(a.type) }} · {{ a.currency === 'NIO' ? 'C$' : 'USD' }}
+              </option>
+            </select>
+          </div>
+          <div class="col-span-2">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">Note (optional)</label>
+            <input type="text" [(ngModel)]="payoff.note" placeholder="e.g. negotiated discount, receipt #"
+              class="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+          </div>
+        </div>
+
+        <div *ngIf="payoffCrossCurrency()"
+          class="mt-3 rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-[11px] leading-relaxed text-sky-900">
+          Debt in {{ payoff.loan.currency }}, paid from a {{ payoffAccount()?.currency }} account:
+          {{ symbol(payoff.loan.currency) }}{{ (payoff.amount || 0).toFixed(2) }} leaves the account as
+          {{ symbol(payoffAccount()?.currency) }}{{ payoffAccountCharge().toFixed(2) }} at the global rate of {{ payoff.loan.exchangeRate }}.
+        </div>
+
+        <div *ngIf="payoff.amount > 0" class="mt-3 rounded-lg border border-slate-200 px-4 py-3 text-sm">
+          <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-400">This payoff</div>
+          <div *ngIf="payoffSplit().interest > 0" class="mt-2 flex justify-between">
+            <span class="text-slate-500">Interest{{ payoffSplit().extra > 0 ? ' & charges' : '' }} paid</span>
+            <span class="text-slate-900">{{ formatMoney(payoffSplit().interest, payoff.loan.currency) }}</span>
+          </div>
+          <div class="flex justify-between" [class.mt-2]="payoffSplit().interest === 0">
+            <span class="text-slate-500">Capital paid</span>
+            <span class="text-slate-900">{{ formatMoney(payoffSplit().principal, payoff.loan.currency) }}</span>
+          </div>
+          <div *ngIf="payoffSplit().writtenOff > 0" class="flex justify-between text-amber-700">
+            <span>Forgiven (not paid)</span>
+            <span>{{ formatMoney(payoffSplit().writtenOff, payoff.loan.currency) }}</span>
+          </div>
+          <div class="mt-2 flex justify-between border-t border-slate-100 pt-2 font-semibold">
+            <span class="text-slate-500">Balance after</span>
+            <span class="text-slate-900">{{ formatMoney(0, payoff.loan.currency) }}</span>
+          </div>
+        </div>
+        <div *ngIf="payoffSplit().writtenOff > 0" class="mt-2 text-[11px] text-amber-700">
+          This is {{ formatMoney(payoffSplit().writtenOff, payoff.loan.currency) }} less than the total to settle.
+          The lender accepts it as full payment: the difference is forgiven and the loan closes.
+        </div>
+        <div *ngIf="payoffSplit().extra > 0" class="mt-2 text-[11px] text-amber-700">
+          This is more than what is owed; the difference is recorded as interest and charges.
+        </div>
+
+        <div *ngIf="actionError" class="mt-3 text-sm text-red-600">{{ actionError }}</div>
+
+        <div class="mt-5 flex justify-end gap-3">
+          <button type="button" class="text-sm text-slate-500" (click)="payoff = null">Cancel</button>
+          <button type="button" (click)="submitPayoff()"
+            [disabled]="isWorking || !(payoff.amount > 0) || !payoff.accountId"
+            class="rounded bg-emerald-700 px-4 py-2 text-xs uppercase tracking-wide text-white disabled:opacity-50">
+            {{ isWorking ? 'Saving...' : 'Pay off loan' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- SCHEDULE MODAL -->
     <div
       *ngIf="schedule"
@@ -928,6 +1041,7 @@ export class LoansComponent implements OnInit {
   error = '';
   actionError = '';
   payment: { occurrence: LoanPaymentOccurrence; loan: LoanItem | null; amount: number } | null = null;
+  payoff: { loan: LoanItem; amount: number; accountId: string; date: string; note: string } | null = null;
   schedule: LoanSchedule | null = null;
   scheduleLoanId = '';
   projectionPayment = 0;
@@ -1023,6 +1137,12 @@ export class LoansComponent implements OnInit {
   sourceActions(item: LoanItem): ActionMenuItem[] {
     return [
       { label: 'Payment history', action: () => this.openSchedule(item) },
+      ...(item.status === 'active' && item.currentBalance > 0
+        ? [{ label: 'Pay off (cancel loan)', action: () => this.openPayoff(item) }]
+        : []),
+      ...(item.status === 'settled' && item.payoffAmount
+        ? [{ label: 'Undo payoff', action: () => this.undoPayoff(item) }]
+        : []),
       { label: 'Edit', action: () => this.openEdit(item) },
       { label: item.isActive ? 'Disable' : 'Enable', action: () => this.toggleActive(item) },
       { label: 'Delete', action: () => this.remove(item), danger: true },
@@ -1356,6 +1476,114 @@ export class LoansComponent implements OnInit {
     const amount = Number(this.payment.amount || 0);
     if (!loan.crossCurrency) return amount;
     return loan.accountCurrency === 'USD' ? amount / loan.exchangeRate : amount * loan.exchangeRate;
+  }
+
+  // --------------------------------------------------------------- payoff
+
+  openPayoff(item: LoanItem) {
+    this.actionError = '';
+    this.payoff = {
+      loan: item,
+      amount: this.payoffTotal(item),
+      accountId: this.resolveAccountId(item),
+      date: this.todayLocal(),
+      note: '',
+    };
+  }
+
+  /** Balance plus the interest of the current period. */
+  payoffTotal(loan: LoanItem): number {
+    const interest = loan.kind === 'interest_bearing' ? loan.nextInterestDue : 0;
+    return Math.round((loan.currentBalance + interest) * 100) / 100;
+  }
+
+  /** Same split as the API: interest first, then capital; short = forgiven, over = charges. */
+  payoffSplit() {
+    const empty = { interest: 0, principal: 0, writtenOff: 0, extra: 0 };
+    if (!this.payoff) return empty;
+    const loan = this.payoff.loan;
+    const paid = Math.max(0, Number(this.payoff.amount || 0));
+    const round = (n: number) => Math.round(n * 100) / 100;
+    const interestDue = loan.kind === 'interest_bearing' ? loan.nextInterestDue : 0;
+    const onInterest = Math.min(paid, interestDue);
+    const principal = Math.min(paid - onInterest, loan.currentBalance);
+    const extra = round(paid - onInterest - principal);
+    return {
+      interest: round(onInterest + extra),
+      principal: round(principal),
+      writtenOff: round(loan.currentBalance - principal + (interestDue - onInterest)),
+      extra,
+    };
+  }
+
+  payoffAccount(): AccountItem | undefined {
+    return this.accounts.find((a) => a._id === this.payoff?.accountId);
+  }
+
+  payoffCrossCurrency(): boolean {
+    const account = this.payoffAccount();
+    return Boolean(this.payoff && account && account.currency !== this.payoff.loan.currency);
+  }
+
+  payoffAccountCharge(): number {
+    if (!this.payoff) return 0;
+    const account = this.payoffAccount();
+    const amount = Number(this.payoff.amount || 0);
+    if (!account || account.currency === this.payoff.loan.currency) return amount;
+    const rate = this.payoff.loan.exchangeRate || this.fxRate;
+    return account.currency === 'USD' ? amount / rate : amount * rate;
+  }
+
+  accountTypeLabel(type: string): string {
+    return ({ bank: 'Bank', cash: 'Cash', paypal: 'PayPal', other: 'Other' } as Record<string, string>)[type] ?? type;
+  }
+
+  submitPayoff() {
+    if (!this.payoff) return;
+    const p = this.payoff;
+    this.isWorking = true;
+    this.actionError = '';
+    this.loansApi
+      .payoff(p.loan._id, {
+        paidAmount: Number(p.amount),
+        accountId: p.accountId,
+        paidDate: p.date ? new Date(p.date + 'T12:00:00').toISOString() : undefined,
+        note: p.note?.trim() || undefined,
+      })
+      .subscribe({
+        next: () => {
+          this.isWorking = false;
+          this.payoff = null;
+          this.loadLoans();
+          this.loadMonth();
+        },
+        error: (err) => {
+          this.actionError = this.apiError(err, 'Unable to pay off this loan');
+          this.isWorking = false;
+        },
+      });
+  }
+
+  async undoPayoff(item: LoanItem) {
+    const ok = await this.confirmDialog.open({
+      title: 'Undo payoff',
+      message: `${item.name} goes back to active with its previous balance, and the payoff movement is voided.`,
+      confirmText: 'Undo payoff',
+      danger: true,
+    });
+    if (!ok) return;
+    this.loansApi.undoPayoff(item._id).subscribe({
+      next: () => {
+        this.loadLoans();
+        this.loadMonth();
+      },
+      error: (err) => (this.actionError = this.apiError(err, 'Unable to undo this payoff')),
+    });
+  }
+
+  private todayLocal(): string {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
   submitPayment() {

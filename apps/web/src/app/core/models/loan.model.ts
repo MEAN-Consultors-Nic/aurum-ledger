@@ -27,6 +27,10 @@ export type LoanItem = {
 
   status: LoanStatus;
   settledAt?: string;
+  /** Set when the loan was paid off in one go. */
+  payoffAmount?: number;
+  /** Part of the balance forgiven at payoff. */
+  payoffWrittenOff?: number;
   rebaselinedAt?: string;
   rebaselineNote?: string;
   isActive: boolean;
@@ -71,6 +75,8 @@ export type LoanPaymentOccurrence = {
   accountAmount?: number;
   exchangeRate?: number;
   note?: string;
+  payoff?: boolean;
+  writtenOff?: number;
 
   confirmedTransactionId?: string;
   updatedAt?: string;
