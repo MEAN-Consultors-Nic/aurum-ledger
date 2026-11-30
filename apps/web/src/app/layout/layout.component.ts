@@ -1,6 +1,8 @@
 import { Component, OnInit, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { Router, RouterModule } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { NavigationEnd, Router, RouterModule } from '@angular/router';
+import { filter } from 'rxjs';
 import { AuthService } from '../core/services/auth.service';
 import { NotificationsApiService } from '../core/services/notifications-api.service';
 import { ConfirmDialogComponent } from '../shared/confirm-dialog/confirm-dialog.component';
@@ -9,6 +11,13 @@ import { CommandPaletteComponent } from '../shared/command-palette/command-palet
 
 type NavItem = { label: string; path: string; icon: string };
 type NavGroup = { key: string; label: string; items: NavItem[] };
+
+/** Routes that live outside the nav groups but still deserve a title. */
+const EXTRA_TITLES: Array<{ path: string; label: string }> = [
+  { path: '/dashboard', label: 'Dashboard' },
+  { path: '/notifications', label: 'Alerts' },
+  { path: '/vault', label: 'Vault' },
+];
 
 const NAV_GROUPS: NavGroup[] = [
   {
@@ -165,19 +174,19 @@ const NAV_STATE_KEY = 'aurum_nav_groups_collapsed';
             </div>
           </nav>
         </aside>
-        <main class="flex-1">
+        <main class="min-w-0 flex-1">
           <header class="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
-            <div class="flex items-center gap-3">
+            <div class="flex min-w-0 items-center gap-3">
               <button
                 type="button"
-                class="rounded-md border border-slate-200 px-3 py-1.5 text-xs uppercase tracking-wide text-slate-700 lg:hidden"
+                class="shrink-0 rounded-md border border-slate-200 px-3 py-1.5 text-xs uppercase tracking-wide text-slate-700 lg:hidden"
                 (click)="toggleMobileNav()"
               >
                 Menu
               </button>
-              <div class="text-base font-semibold text-slate-900">Dashboard</div>
+              <div class="truncate text-base font-semibold text-slate-900">{{ pageTitle }}</div>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex shrink-0 items-center gap-2">
               <button
                 type="button"
                 (click)="openSearch()"
@@ -188,7 +197,7 @@ const NAV_STATE_KEY = 'aurum_nav_groups_collapsed';
                   <circle cx="11" cy="11" r="8"/>
                   <line x1="21" y1="21" x2="16.65" y2="16.65"/>
                 </svg>
-                Search
+                <span class="hidden sm:inline">Search</span>
                 <kbd class="ml-1 hidden rounded border border-slate-200 bg-slate-50 px-1 font-mono text-[10px] tracking-wider text-slate-500 lg:inline">
                   ⌘K
                 </kbd>
@@ -232,6 +241,8 @@ export class LayoutComponent implements OnInit {
   alertCount = 0;
 
   navGroups = NAV_GROUPS;
+  /** Header title: the nav entry that owns the current route. */
+  pageTitle = 'Dashboard';
   private collapsed = new Set<string>();
 
   constructor(
@@ -251,6 +262,14 @@ export class LayoutComponent implements OnInit {
     } catch {
       // ignore — fallback to all open
     }
+    this.pageTitle = titleFor(this.router.url);
+    this.router.events
+      .pipe(
+        filter((e): e is NavigationEnd => e instanceof NavigationEnd),
+        takeUntilDestroyed(),
+      )
+      .subscribe((e) => (this.pageTitle = titleFor(e.urlAfterRedirects)));
+
     // Auto-expand whichever group contains the current route.
     const currentPath = this.router.url;
     for (const group of NAV_GROUPS) {
@@ -319,4 +338,17 @@ export class LayoutComponent implements OnInit {
   closeMobileNav() {
     this.isMobileNavOpen = false;
   }
+}
+
+/** "/planner/2026-11-2?x" -> "Bi-weekly planner" (longest matching path wins). */
+function titleFor(url: string): string {
+  const path = url.split(/[?#]/)[0];
+  const entries = [
+    ...EXTRA_TITLES,
+    ...NAV_GROUPS.flatMap((g) => g.items),
+  ];
+  const match = entries
+    .filter((e) => path === e.path || path.startsWith(e.path + '/'))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  return match?.label ?? 'Helm';
 }
