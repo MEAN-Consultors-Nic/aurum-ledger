@@ -14,6 +14,7 @@ import {
   Min,
   ValidateIf,
 } from 'class-validator';
+import { DEBT_TYPES, DebtType } from '../loan-rules';
 import { LOAN_KINDS, LOAN_SCHEDULE_TYPES, LoanKind, LoanScheduleType } from '../schemas/loan.schema';
 
 export class CreateLoanDto {
@@ -22,6 +23,11 @@ export class CreateLoanDto {
 
   @IsIn(LOAN_KINDS as unknown as string[])
   kind: LoanKind;
+
+  /** Store credit, personal loan or other. Defaults to 'other'. */
+  @IsOptional()
+  @IsIn(DEBT_TYPES as unknown as string[])
+  debtType?: DebtType;
 
   /** Capital borrowed, or the total of a commercial credit. */
   @IsNumber()

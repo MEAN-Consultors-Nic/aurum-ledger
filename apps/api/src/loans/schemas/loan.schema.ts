@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Types } from 'mongoose';
+import { DEBT_TYPES, DebtType } from '../loan-rules';
 
 export type LoanDocument = HydratedDocument<Loan>;
 
@@ -25,6 +26,57 @@ export type LoanScheduleType = (typeof LOAN_SCHEDULE_TYPES)[number];
 export const LOAN_STATUSES = ['active', 'settled', 'cancelled'] as const;
 export type LoanStatus = (typeof LOAN_STATUSES)[number];
 
+/**
+ * A correction of the outstanding balance to the figure the lender really
+ * shows (a store statement). It is not money: no transaction exists for it,
+ * and the principal never changes. The previous state is kept so the last
+ * adjustment can be undone.
+ */
+@Schema({ _id: true, timestamps: false })
+export class LoanBalanceAdjustment {
+  _id: Types.ObjectId;
+
+  /** The date the figure is valid for (statement date). */
+  @Prop({ type: Date, required: true })
+  date: Date;
+
+  @Prop({ type: Number, required: true, min: 0 })
+  previousBalance: number;
+
+  @Prop({ type: Number, required: true, min: 0 })
+  newBalance: number;
+
+  /** newBalance - previousBalance (negative when the debt went down). */
+  @Prop({ type: Number, required: true })
+  delta: number;
+
+  @Prop({ type: String, required: true })
+  reason: string;
+
+  @Prop({ type: String, enum: LOAN_STATUSES, required: true })
+  previousStatus: LoanStatus;
+
+  @Prop({ type: Boolean, required: true })
+  previousIsActive: boolean;
+
+  @Prop({ type: Date })
+  previousSettledAt?: Date;
+
+  @Prop({ type: Types.ObjectId, ref: 'User' })
+  createdBy?: Types.ObjectId;
+
+  @Prop({ type: Date, required: true })
+  createdAt: Date;
+
+  @Prop({ type: Date })
+  undoneAt?: Date;
+
+  @Prop({ type: Types.ObjectId, ref: 'User' })
+  undoneBy?: Types.ObjectId;
+}
+
+export const LoanBalanceAdjustmentSchema = SchemaFactory.createForClass(LoanBalanceAdjustment);
+
 @Schema({ timestamps: true })
 export class Loan {
   @Prop({ required: true })
@@ -32,6 +84,10 @@ export class Loan {
 
   @Prop({ type: String, required: true, enum: LOAN_KINDS, default: 'fixed_installment' })
   kind: LoanKind;
+
+  /** Store credits (appliances…) and personal loans are listed apart. Missing = 'other'. */
+  @Prop({ type: String, enum: DEBT_TYPES, default: 'other' })
+  debtType: DebtType;
 
   /** Amount originally owed (capital borrowed, or total of a commercial credit). */
   @Prop({ required: true, min: 0 })
@@ -109,7 +165,15 @@ export class Loan {
   @Prop()
   payoffStartedAt?: Date;
 
-  /** Set when the outstanding balance was corrected by hand. */
+  /** Set while an ad-hoc payment is being recorded, so two clicks cannot pay twice. */
+  @Prop()
+  paymentStartedAt?: Date;
+
+  /** Every correction of the balance to a real statement figure (see LoanBalanceAdjustment). */
+  @Prop({ type: [LoanBalanceAdjustmentSchema], default: [] })
+  balanceAdjustments: LoanBalanceAdjustment[];
+
+  /** Legacy: set when the balance was corrected through Edit (before explicit adjustments). */
   @Prop()
   rebaselinedAt?: Date;
 

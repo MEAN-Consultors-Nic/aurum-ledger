@@ -89,6 +89,19 @@ export class LoanPaymentOccurrence {
   @Prop({ min: 0, default: 0 })
   writtenOff?: number;
 
+  /** Set while a confirmation is in flight (claim), so two clicks cannot pay one instalment twice. */
+  @Prop()
+  confirmingAt?: Date;
+
+  // --- ad-hoc payment ("abono") ---
+  /** Paid off-schedule: it did not replace a planned instalment. */
+  @Prop({ default: false })
+  adhoc?: boolean;
+
+  /** Client idempotency key of the request that recorded it (double submit guard). */
+  @Prop()
+  paymentKey?: string;
+
   @Prop({ type: Types.ObjectId, ref: 'Transaction' })
   confirmedTransactionId?: Types.ObjectId;
 
@@ -98,3 +111,4 @@ export class LoanPaymentOccurrence {
 
 export const LoanPaymentOccurrenceSchema = SchemaFactory.createForClass(LoanPaymentOccurrence);
 LoanPaymentOccurrenceSchema.index({ loanId: 1, date: 1 });
+LoanPaymentOccurrenceSchema.index({ loanId: 1, paymentKey: 1 }, { sparse: true });

@@ -185,6 +185,8 @@ export class FortnightSourcesService {
           loanBalance: loan.currentBalance,
           interestRatePercent: loan.interestRatePercent,
           sequence: occ.sequence,
+          // Paid off-schedule (abono): it was not a planned instalment.
+          ...(occ.adhoc ? { adhoc: true } : {}),
         },
       });
     }

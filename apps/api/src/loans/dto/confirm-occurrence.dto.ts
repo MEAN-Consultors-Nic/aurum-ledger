@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsDateString, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { IsDateString, IsMongoId, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 
 export class ConfirmLoanPaymentDto {
   /**
@@ -21,4 +21,9 @@ export class ConfirmLoanPaymentDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  /** Pay from another account than the instalment's default one. */
+  @IsOptional()
+  @IsMongoId()
+  accountId?: string;
 }

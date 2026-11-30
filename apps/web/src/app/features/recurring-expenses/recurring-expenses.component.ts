@@ -4,6 +4,7 @@ import { FormBuilder, FormGroup, FormsModule, ReactiveFormsModule, Validators } 
 import { AccountsApiService } from '../../core/services/accounts-api.service';
 import { CategoriesApiService } from '../../core/services/categories-api.service';
 import { ConfirmService } from '../../core/services/confirm.service';
+import { LoansApiService } from '../../core/services/loans-api.service';
 import { RecurringExpensesApiService } from '../../core/services/recurring-expenses-api.service';
 import {
   RecurringExpenseItem,
@@ -334,6 +335,13 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
               <div class="mt-1 text-xs text-slate-500">
                 {{ resolveAccountName(s) }} · {{ resolveCategoryName(s) }} · day{{ s.daysOfMonth.length === 1 ? '' : 's' }} {{ s.daysOfMonth.join(', ') }}
               </div>
+              <div
+                *ngFor="let d of loanDuplicatesOf(s)"
+                class="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900"
+                data-testid="loan-mirror-note"
+              >
+                This looks like loan “{{ d.loanName }}” (owed {{ d.loanCurrency === 'NIO' ? 'C$' : '$' }}{{ d.loanBalance.toFixed(2) }}) — record payments in Loans so its balance goes down.
+              </div>
             </div>
             <div class="text-right text-sm font-semibold text-slate-900">
               {{ formatMoney(s.amount, s.currency) }}
@@ -457,6 +465,12 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
 })
 export class RecurringExpensesComponent implements OnInit {
   recurringExpenses: RecurringExpenseItem[] = [];
+  loanDuplicates: Array<{
+    loanName: string;
+    loanBalance: number;
+    loanCurrency: 'USD' | 'NIO';
+    recurringId: string;
+  }> = [];
   occurrences: RecurringExpenseOccurrence[] = [];
   accounts: AccountItem[] = [];
   categories: CategoryItem[] = [];
@@ -474,6 +488,7 @@ export class RecurringExpensesComponent implements OnInit {
     private readonly accountsApi: AccountsApiService,
     private readonly categoriesApi: CategoriesApiService,
     private readonly confirmDialog: ConfirmService,
+    private readonly loansApi: LoansApiService,
   ) {
     this.form = this.fb.group({
       name: ['', [Validators.required]],
@@ -506,6 +521,15 @@ export class RecurringExpensesComponent implements OnInit {
     this.recurringExpensesApi.list().subscribe({
       next: (items) => (this.recurringExpenses = items),
     });
+    // Debts that look like the same obligation (names that match).
+    this.loansApi.duplicates().subscribe({
+      next: (rows) => (this.loanDuplicates = rows),
+      error: () => (this.loanDuplicates = []),
+    });
+  }
+
+  loanDuplicatesOf(item: RecurringExpenseItem) {
+    return item.isActive ? this.loanDuplicates.filter((row) => row.recurringId === item._id) : [];
   }
 
   loadMonth() {

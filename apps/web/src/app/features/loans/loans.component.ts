@@ -6,7 +6,10 @@ import { CategoriesApiService } from '../../core/services/categories-api.service
 import { ConfirmService } from '../../core/services/confirm.service';
 import { SettingsApiService } from '../../core/services/settings-api.service';
 import { LoansApiService } from '../../core/services/loans-api.service';
+import { RecurringExpensesApiService } from '../../core/services/recurring-expenses-api.service';
 import {
+  DEBT_TYPE_LABELS,
+  DebtType,
   LoanItem,
   LoanKind,
   LoanPayload,
@@ -264,30 +267,75 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
 
       <!-- LOANS LIST -->
       <section class="rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+        <div class="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <div>
-            <div class="text-sm font-semibold text-slate-900">Loans</div>
+            <div class="text-sm font-semibold text-slate-900">Debts</div>
             <div class="text-xs text-slate-500">
-              All loan definitions and their installment schedules.
+              Store credits, personal loans and other debts, with their balances and schedules.
             </div>
           </div>
           <button
             (click)="openCreate()"
-            class="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-700 hover:bg-slate-50"
+            class="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-700 hover:bg-slate-50"
           >
             + Add loan
           </button>
         </div>
 
+        <!-- filters -->
+        <div *ngIf="loans.length > 0" class="space-y-3 border-b border-slate-100 px-5 py-3" data-testid="debt-filters">
+          <div class="-mx-1 flex flex-wrap gap-2" data-testid="debt-type-chips">
+            <button
+              *ngFor="let t of debtTabs()"
+              type="button"
+              (click)="debtFilter = t.key"
+              class="rounded-full border px-3 py-1 text-xs font-semibold transition"
+              [ngClass]="debtFilter === t.key
+                ? 'border-slate-900 bg-slate-900 text-white'
+                : 'border-slate-200 text-slate-600 hover:bg-slate-50'"
+            >
+              {{ t.label }} · {{ t.count }}
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" data-testid="status-chips">
+              <button
+                *ngFor="let f of statusTabs"
+                type="button"
+                (click)="statusFilter = f.key"
+                class="rounded-md px-3 py-1 text-[11px] font-semibold transition"
+                [ngClass]="statusFilter === f.key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'"
+              >
+                {{ f.label }}
+              </button>
+            </div>
+            <div class="text-xs text-slate-600" data-testid="tab-totals">
+              Owed here:
+              <span class="font-semibold text-slate-900">{{ formatMoney(tabOwed('USD'), 'USD') }}</span>
+              +
+              <span class="font-semibold text-slate-900">{{ formatMoney(tabOwed('NIO'), 'NIO') }}</span>
+            </div>
+          </div>
+        </div>
+
         <div *ngIf="loans.length === 0" class="px-5 py-10 text-center text-sm text-slate-500">
           No loans yet. Add one to start tracking installments.
         </div>
+        <div
+          *ngIf="loans.length > 0 && visibleLoans().length === 0"
+          class="px-5 py-10 text-center text-sm text-slate-500"
+        >
+          Nothing in this view.
+        </div>
 
-        <ul *ngIf="loans.length > 0" class="divide-y divide-slate-100">
-          <li *ngFor="let s of loans" class="grid grid-cols-1 gap-3 px-5 py-4 md:grid-cols-[1fr_auto_auto_auto]">
+        <ul *ngIf="visibleLoans().length > 0" class="divide-y divide-slate-100">
+          <li *ngFor="let s of visibleLoans()" class="grid grid-cols-1 gap-3 px-5 py-4 md:grid-cols-[1fr_auto_auto_auto]" [attr.data-loan]="s.name">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="font-medium text-slate-900">{{ s.name }}</span>
+                <span class="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-violet-700" data-testid="debt-badge">
+                  {{ debtTypeLabel(s.debtType) }}
+                </span>
                 <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase"
                   [ngClass]="s.kind === 'interest_bearing' ? 'bg-amber-50 text-amber-700' : 'bg-sky-50 text-sky-700'">
                   {{ s.kind === 'interest_bearing' ? s.interestRatePercent + '% ' + periodWord(s) : 'Fixed instalment' }}
@@ -297,6 +345,15 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
                   {{ s.status === 'settled' ? 'Settled' : s.isActive ? 'Active' : 'Inactive' }}
                 </span>
               </div>
+              <button
+                *ngIf="s.settledButOwed"
+                type="button"
+                (click)="openAdjust(s)"
+                class="mt-2 inline-flex max-w-full items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-left text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                data-testid="settled-owed-badge"
+              >
+                ⚠ Settled but {{ money(s.currentBalance, s.currency) }} owed — adjust balance
+              </button>
               <div class="mt-1 text-xs text-slate-500">{{ resolveAccountName(s) }} · {{ scheduleLabel(s) }}</div>
               <div class="mt-2 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-slate-100">
                 <div class="h-full bg-emerald-500 transition-all" [style.width.%]="s.progressPercent"></div>
@@ -312,12 +369,30 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
                 Paid off {{ s.settledAt ? 'on ' + formatShortDate(s.settledAt) : '' }} with {{ formatMoney(s.payoffAmount, s.currency) }}
                 <span *ngIf="s.payoffWrittenOff" class="text-slate-500">· {{ formatMoney(s.payoffWrittenOff, s.currency) }} forgiven</span>
               </div>
+              <div
+                *ngFor="let d of s.duplicateRecurring || []"
+                class="mt-2 flex flex-col gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 sm:flex-row sm:items-center"
+                data-testid="duplicate-note"
+              >
+                <span class="min-w-0 flex-1">
+                  Also set up as recurring expense “{{ d.name }}” ({{ money(d.amount, d.currency) }}) — payments made
+                  there do not lower this balance.
+                </span>
+                <button
+                  type="button"
+                  (click)="disableRecurring(s, d)"
+                  [disabled]="isWorking"
+                  class="self-start rounded-md border border-amber-400 bg-white px-2 py-1 font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  Disable that recurring expense
+                </button>
+              </div>
             </div>
-            <div class="text-right md:min-w-32">
+            <div class="text-left md:min-w-32 md:text-right">
               <div class="text-[10px] uppercase tracking-wide text-slate-400">Balance owed</div>
               <div class="text-sm font-semibold text-slate-900">{{ formatMoney(s.currentBalance, s.currency) }}</div>
             </div>
-            <div class="text-right md:min-w-32">
+            <div class="text-left md:min-w-32 md:text-right">
               <div class="text-[10px] uppercase tracking-wide text-slate-400">
                 {{ s.kind === 'interest_bearing' ? 'Next interest' : 'Instalment' }}
               </div>
@@ -415,6 +490,19 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
             </div>
 
             <div>
+              <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">Type of debt</label>
+              <select
+                formControlName="debtType"
+                data-testid="debt-type-select"
+                class="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-slate-900"
+              >
+                <option value="store_credit">Store credit (appliances, furniture…)</option>
+                <option value="personal_loan">Personal loan (a person)</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+
+            <div>
               <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">Name</label>
               <input
                 formControlName="name"
@@ -472,29 +560,15 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
                   />
                 </div>
                 <div *ngIf="isLocked" class="mt-1 text-[11px] text-slate-500">
-                  Kept as recorded — {{ editing!.settledPayments }} payment{{ editing!.settledPayments === 1 ? '' : 's' }}
-                  already settled against it.
+                  Kept as recorded — {{ lockReason }}
                 </div>
               </div>
 
-              <div *ngIf="isLocked">
-                <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">
-                  Outstanding balance now
-                </label>
-                <div class="relative mt-2">
-                  <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">
-                    {{ symbol(form.value.currency) }}
-                  </span>
-                  <input
-                    formControlName="currentBalance"
-                    type="number"
-                    step="0.01"
-                    class="w-full rounded-lg border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none transition focus:border-slate-900"
-                  />
-                </div>
-                <div class="mt-1 text-[11px] text-slate-500">
-                  What you still owe. Interest and payments work from this.
-                </div>
+              <div *ngIf="isLocked" class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] leading-relaxed text-slate-600">
+                Still owed: <span class="font-semibold text-slate-900">{{ money(editing!.currentBalance, editing!.currency) }}</span>.
+                To match a statement, use
+                <button type="button" class="font-semibold text-sky-700 underline" (click)="adjustFromEdit()">Adjust balance</button>
+                — the original amount stays as history.
               </div>
 
               <div *ngIf="form.value.kind === 'fixed_installment'">
@@ -528,15 +602,6 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
                   <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">%</span>
                 </div>
               </div>
-            </div>
-
-            <div
-              *ngIf="isLocked && balanceChanged"
-              class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-[11px] leading-relaxed text-amber-900"
-            >
-              You are correcting the balance from {{ symbol(form.value.currency) }}{{ editing!.currentBalance.toFixed(2) }}
-              to {{ symbol(form.value.currency) }}{{ (form.value.currentBalance || 0).toFixed(2) }}. Past payments stay as
-              they are; everything from here on works from the new figure, and the change is recorded on the debt.
             </div>
 
             <div
@@ -945,6 +1010,177 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
       </div>
     </div>
 
+    <!-- ADJUST BALANCE MODAL -->
+    <div
+      *ngIf="adjust"
+      class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 px-4 py-8"
+      data-testid="adjust-modal"
+    >
+      <div class="max-h-full w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+        <div class="flex items-center justify-between">
+          <div class="text-lg font-semibold">Adjust balance</div>
+          <button class="text-slate-400" (click)="adjust = null">X</button>
+        </div>
+        <div class="mt-1 text-sm text-slate-500">
+          {{ adjust.loan.name }} · set what is still owed to the lender's real figure. No money moves.
+        </div>
+
+        <div class="mt-4 grid grid-cols-2 gap-3">
+          <div class="col-span-2 sm:col-span-1">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">
+              New balance ({{ symbol(adjust.loan.currency) }})
+            </label>
+            <input type="number" step="0.01" min="0" [(ngModel)]="adjust.newBalance" data-testid="adjust-balance"
+              class="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+          </div>
+          <div class="col-span-2 sm:col-span-1">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">Statement date</label>
+            <input type="date" [(ngModel)]="adjust.date"
+              class="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+          </div>
+          <div class="col-span-2">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">Reason</label>
+            <input type="text" maxlength="200" [(ngModel)]="adjust.reason" data-testid="adjust-reason"
+              placeholder="e.g. Store statement"
+              class="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+          </div>
+        </div>
+
+        <div class="mt-3 rounded-lg border border-slate-200 px-4 py-3 text-sm" data-testid="adjust-preview">
+          <div class="flex justify-between">
+            <span class="text-slate-500">Balance</span>
+            <span class="font-semibold text-slate-900">
+              {{ money(adjust.loan.currentBalance, adjust.loan.currency) }} →
+              {{ money(adjust.newBalance || 0, adjust.loan.currency) }}
+            </span>
+          </div>
+          <div class="mt-1 flex justify-between">
+            <span class="text-slate-500">Change</span>
+            <span [ngClass]="adjustDelta() < 0 ? 'text-emerald-700' : 'text-rose-700'">
+              {{ adjustDelta() > 0 ? '+' : '' }}{{ money(adjustDelta(), adjust.loan.currency) }}
+            </span>
+          </div>
+          <div class="mt-2 text-[11px] text-slate-500">
+            The original amount ({{ money(adjust.loan.principal, adjust.loan.currency) }}) never changes.
+            {{ adjustOutcome() }}
+          </div>
+        </div>
+
+        <div *ngIf="actionError" class="mt-3 text-sm text-red-600">{{ actionError }}</div>
+        <div class="mt-5 flex justify-end gap-3">
+          <button type="button" class="text-sm text-slate-500" (click)="adjust = null">Cancel</button>
+          <button type="button" (click)="submitAdjust()" data-testid="adjust-submit"
+            [disabled]="isWorking || !adjustValid()"
+            class="rounded bg-slate-900 px-4 py-2 text-xs uppercase tracking-wide text-white disabled:opacity-50">
+            {{ isWorking ? 'Saving...' : 'Adjust balance' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RECORD PAYMENT (ABONO) MODAL -->
+    <div
+      *ngIf="abono"
+      class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 px-4 py-8"
+      data-testid="abono-modal"
+    >
+      <div class="max-h-full w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+        <div class="flex items-center justify-between">
+          <div class="text-lg font-semibold">Record payment</div>
+          <button class="text-slate-400" (click)="abono = null">X</button>
+        </div>
+        <div class="mt-1 text-sm text-slate-500">
+          {{ abono.loan.name }} · any amount, from the account you choose.
+        </div>
+
+        <div class="mt-4 grid grid-cols-2 gap-3">
+          <div class="col-span-2 sm:col-span-1">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Amount ({{ symbol(abono.loan.currency) }})
+            </label>
+            <input type="number" step="0.01" min="0" [(ngModel)]="abono.amount" data-testid="abono-amount"
+              class="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+          </div>
+          <div class="col-span-2 sm:col-span-1">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">Date</label>
+            <input type="date" [(ngModel)]="abono.date" (ngModelChange)="abonoDateChanged()"
+              class="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+          </div>
+          <div class="col-span-2">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">Paid from</label>
+            <select [(ngModel)]="abono.accountId" data-testid="abono-account"
+              class="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+              <option value="" disabled>Choose the account the money came from</option>
+              <option *ngFor="let a of accounts" [value]="a._id">
+                {{ a.name }} · {{ accountTypeLabel(a.type) }} · {{ a.currency === 'NIO' ? 'C$' : 'USD' }}
+              </option>
+            </select>
+          </div>
+          <div class="col-span-2">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">Note (optional)</label>
+            <input type="text" maxlength="300" [(ngModel)]="abono.note" placeholder="e.g. receipt #"
+              class="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+          </div>
+        </div>
+
+        <label *ngIf="abono.installment" class="mt-3 flex items-start gap-2 text-sm text-slate-700" data-testid="abono-apply">
+          <input type="checkbox" [(ngModel)]="abono.apply" class="mt-1 rounded" />
+          <span>
+            Count it as the instalment due {{ formatShortDate(abono.installment.date) }}
+            <span class="block text-[11px] text-slate-500">
+              That instalment is marked paid (the bi-weekly planner shows it as paid) instead of adding a new payment.
+            </span>
+          </span>
+        </label>
+
+        <div
+          *ngIf="abonoCrossCurrency()"
+          class="mt-3 rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-[11px] leading-relaxed text-sky-900"
+          data-testid="abono-fx"
+        >
+          {{ money(abono.amount || 0, abono.loan.currency) }} leaves the {{ abonoAccount()?.currency }} account as
+          {{ money(abonoAccountCharge(), abonoAccount()!.currency) }} at {{ abonoRate() }} (global rate).
+        </div>
+
+        <div class="mt-3 rounded-lg border border-slate-200 px-4 py-3 text-sm" data-testid="abono-preview">
+          <div class="flex justify-between">
+            <span class="text-slate-500">Balance</span>
+            <span class="font-semibold text-slate-900">
+              {{ money(abono.loan.currentBalance, abono.loan.currency) }} →
+              {{ money(abonoSplit().balanceAfter, abono.loan.currency) }}
+            </span>
+          </div>
+          <div *ngIf="abono.loan.kind === 'interest_bearing'" class="mt-2 border-t border-slate-100 pt-2">
+            <div class="flex justify-between">
+              <span class="text-slate-500">Interest ({{ abono.loan.interestRatePercent }}%)</span>
+              <span class="text-slate-900">{{ money(abonoSplit().interest, abono.loan.currency) }}</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-slate-500">Capital</span>
+              <span class="text-slate-900">{{ money(abonoSplit().principal, abono.loan.currency) }}</span>
+            </div>
+            <div *ngIf="abonoSplit().capitalized > 0" class="flex justify-between text-amber-700">
+              <span>Unpaid interest added to the balance</span>
+              <span>{{ money(abonoSplit().capitalized, abono.loan.currency) }}</span>
+            </div>
+          </div>
+        </div>
+        <div *ngIf="abonoTooMuch()" class="mt-2 text-[11px] text-rose-700">
+          That is more than what is owed ({{ money(abonoMax(), abono.loan.currency) }}). Use "Pay off" to close the debt.
+        </div>
+
+        <div *ngIf="actionError" class="mt-3 text-sm text-red-600">{{ actionError }}</div>
+        <div class="mt-5 flex justify-end gap-3">
+          <button type="button" class="text-sm text-slate-500" (click)="abono = null">Cancel</button>
+          <button type="button" (click)="submitAbono()" data-testid="abono-submit"
+            [disabled]="isWorking || !(abono.amount > 0) || !abono.accountId || abonoTooMuch()"
+            class="rounded bg-slate-900 px-4 py-2 text-xs uppercase tracking-wide text-white disabled:opacity-50">
+            {{ isWorking ? 'Saving...' : 'Record payment' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- SCHEDULE MODAL -->
     <div
       *ngIf="schedule"
@@ -960,6 +1196,44 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
             </div>
           </div>
           <button class="text-slate-400" (click)="schedule = null">X</button>
+        </div>
+
+        <div class="mt-3 flex flex-wrap gap-2" data-testid="history-actions">
+          <button type="button" (click)="openAdjust(schedule.loan)"
+            class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-700 hover:bg-slate-50">
+            Adjust balance
+          </button>
+          <button *ngIf="schedule.loan.status === 'active' && schedule.loan.currentBalance > 0" type="button"
+            (click)="openAbono(schedule.loan)"
+            class="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-white hover:bg-slate-800">
+            Record payment
+          </button>
+        </div>
+
+        <div *ngIf="actionError && !adjust && !abono" class="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{{ actionError }}</div>
+
+        <div *ngIf="(schedule.loan.balanceAdjustments || []).length > 0" class="mt-4" data-testid="adjustments">
+          <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Balance adjustments</div>
+          <ul class="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200 text-sm">
+            <li *ngFor="let a of schedule.loan.balanceAdjustments" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                [ngClass]="a.undoneAt ? 'text-slate-400' : ''">
+              <div class="min-w-0">
+                <div [class.line-through]="a.undoneAt">
+                  {{ formatShortDate(a.date) }} · {{ money(a.previousBalance, schedule.loan.currency) }} →
+                  {{ money(a.newBalance, schedule.loan.currency) }}
+                  <span class="text-[11px]" [ngClass]="a.undoneAt ? '' : a.delta < 0 ? 'text-emerald-700' : 'text-rose-700'">
+                    ({{ a.delta > 0 ? '+' : '' }}{{ money(a.delta, schedule.loan.currency) }})
+                  </span>
+                </div>
+                <div class="text-[11px] text-slate-500">{{ a.reason }}<span *ngIf="a.undoneAt"> · undone</span></div>
+              </div>
+              <button *ngIf="schedule.lastUndoableAdjustmentId === a._id" type="button"
+                (click)="undoAdjustment(schedule.loan, a._id)" [disabled]="isWorking" data-testid="undo-adjustment"
+                class="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold uppercase text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                Undo
+              </button>
+            </li>
+          </ul>
         </div>
 
         <div
@@ -990,6 +1264,7 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
                 <th class="py-2 text-right">Interest</th>
                 <th class="py-2 text-right">Capital</th>
                 <th class="py-2 text-right">Balance</th>
+                <th class="py-2"></th>
               </tr>
             </thead>
             <tbody>
@@ -999,6 +1274,8 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
                 <td class="py-2">
                   {{ formatShortDate(row.date) }}
                   <span *ngIf="row.status === 'omitted'" class="ml-1 text-[10px] font-semibold uppercase text-rose-600">omitted</span>
+                  <span *ngIf="row.adhoc" class="ml-1 rounded bg-violet-50 px-1 text-[10px] font-semibold uppercase text-violet-700">extra</span>
+                  <span *ngIf="row.payoff" class="ml-1 rounded bg-emerald-50 px-1 text-[10px] font-semibold uppercase text-emerald-700">payoff</span>
                   <span *ngIf="!row.actual" class="ml-1 text-[10px] font-semibold uppercase">projected</span>
                 </td>
                 <td class="py-2 text-right">{{ row.paid.toFixed(2) }}</td>
@@ -1010,6 +1287,13 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
                 </td>
                 <td class="py-2 text-right">{{ row.principal.toFixed(2) }}</td>
                 <td class="py-2 text-right font-medium">{{ row.balanceAfter.toFixed(2) }}</td>
+                <td class="py-2 pl-2 text-right">
+                  <button *ngIf="row.actual && row.status === 'confirmed' && row.undoable && !row.payoff && row.occurrenceId" type="button"
+                    (click)="undoPayment(row)" [disabled]="isWorking" data-testid="undo-payment"
+                    class="rounded-md border border-slate-200 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                    Undo
+                  </button>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -1043,6 +1327,27 @@ export class LoansComponent implements OnInit {
   payment: { occurrence: LoanPaymentOccurrence; loan: LoanItem | null; amount: number } | null = null;
   payoff: { loan: LoanItem; amount: number; accountId: string; date: string; note: string } | null = null;
   schedule: LoanSchedule | null = null;
+  adjust: { loan: LoanItem; newBalance: number; reason: string; date: string } | null = null;
+  abono: {
+    loan: LoanItem;
+    amount: number;
+    accountId: string;
+    date: string;
+    note: string;
+    apply: boolean;
+    /** The planned instalment due in the same fortnight as `date`, if any. */
+    installment: LoanPaymentOccurrence | null;
+    key: string;
+  } | null = null;
+  debtFilter: 'all' | DebtType = 'all';
+  statusFilter: 'active' | 'settled' | 'all' = 'active';
+  readonly statusTabs: Array<{ key: 'active' | 'settled' | 'all'; label: string }> = [
+    { key: 'active', label: 'Active' },
+    { key: 'settled', label: 'Settled' },
+    { key: 'all', label: 'All' },
+  ];
+  /** Planned instalments by month ("YYYY-MM"), to find the one an extra payment can count as. */
+  private plannedByMonth = new Map<string, LoanPaymentOccurrence[]>();
   scheduleLoanId = '';
   projectionPayment = 0;
   step = 1;
@@ -1060,9 +1365,11 @@ export class LoansComponent implements OnInit {
     private readonly categoriesApi: CategoriesApiService,
     private readonly settingsApi: SettingsApiService,
     private readonly confirmDialog: ConfirmService,
+    private readonly recurringApi: RecurringExpensesApiService,
   ) {
     this.form = this.fb.group({
       name: ['', [Validators.required]],
+      debtType: ['other' as DebtType],
       kind: ['fixed_installment' as LoanKind, [Validators.required]],
       principal: [0, [Validators.required, Validators.min(0)]],
       currentBalance: [0],
@@ -1115,6 +1422,7 @@ export class LoansComponent implements OnInit {
     this.error = '';
     this.form.reset({
       name: '',
+      debtType: this.debtFilter === 'all' ? 'other' : this.debtFilter,
       kind: 'fixed_installment',
       principal: 0,
       currentBalance: 0,
@@ -1137,6 +1445,10 @@ export class LoansComponent implements OnInit {
   sourceActions(item: LoanItem): ActionMenuItem[] {
     return [
       { label: 'Payment history', action: () => this.openSchedule(item) },
+      ...(item.status === 'active' && item.currentBalance > 0
+        ? [{ label: 'Record payment', action: () => this.openAbono(item) }]
+        : []),
+      { label: 'Adjust balance', action: () => this.openAdjust(item) },
       ...(item.status === 'active' && item.currentBalance > 0
         ? [{ label: 'Pay off (cancel loan)', action: () => this.openPayoff(item) }]
         : []),
@@ -1169,6 +1481,7 @@ export class LoansComponent implements OnInit {
     this.error = '';
     this.form.reset({
       name: item.name,
+      debtType: item.debtType ?? 'other',
       kind: item.kind,
       principal: item.principal,
       currentBalance: item.currentBalance,
@@ -1202,14 +1515,37 @@ export class LoansComponent implements OnInit {
     this.form.patchValue({ currency });
   }
 
-  /** Editing a debt that already has settled payments. */
+  /** The original amount is history once a payment settled or the balance was adjusted. */
   get isLocked(): boolean {
-    return Boolean(this.editing && this.editing.settledPayments > 0);
+    const item = this.editing;
+    if (!item) return false;
+    return item.settledPayments > 0 || this.activeAdjustmentCount(item) > 0;
   }
 
-  get balanceChanged(): boolean {
-    if (!this.editing) return false;
-    return Number(this.form.value.currentBalance || 0) !== Number(this.editing.currentBalance);
+  get lockReason(): string {
+    const item = this.editing;
+    if (!item) return '';
+    const parts: string[] = [];
+    if (item.settledPayments > 0) {
+      parts.push(`${item.settledPayments} payment${item.settledPayments === 1 ? '' : 's'} already settled against it`);
+    }
+    const adjustments = this.activeAdjustmentCount(item);
+    if (adjustments > 0) {
+      parts.push(`${adjustments} balance adjustment${adjustments === 1 ? '' : 's'}`);
+    }
+    return parts.join(' and ') + '.';
+  }
+
+  private activeAdjustmentCount(item: LoanItem): number {
+    return (item.balanceAdjustments ?? []).filter((a) => !a.undoneAt).length;
+  }
+
+  /** From the edit form straight to the explicit action (closing the form first). */
+  adjustFromEdit() {
+    const item = this.editing;
+    if (!item) return;
+    this.isModalOpen = false;
+    this.openAdjust(item);
   }
 
   symbol(currency: 'USD' | 'NIO' | null | undefined): string {
@@ -1266,7 +1602,7 @@ export class LoansComponent implements OnInit {
     const value = this.form.value;
     const currency = (value.currency || 'USD') as 'USD' | 'NIO';
     const principal = (
-      this.isLocked ? Number(value.currentBalance || 0) : Number(value.principal || 0)
+      this.isLocked ? Number(this.editing?.currentBalance || 0) : Number(value.principal || 0)
     ).toFixed(2);
     if (value.kind === 'interest_bearing') {
       return `${this.symbol(currency)}${principal} at ${value.interestRatePercent || 0}% per period on the balance`;
@@ -1303,7 +1639,7 @@ export class LoansComponent implements OnInit {
     const value = this.form.value;
     if (this.step === 1) {
       if (!String(value.name || '').trim()) return false;
-      if (this.isLocked ? !Number(value.currentBalance) : !Number(value.principal)) return false;
+      if (!Number(value.principal)) return false;
       if (value.kind === 'fixed_installment') return Number(value.installmentAmount) > 0;
       return Number(value.interestRatePercent) > 0;
     }
@@ -1361,6 +1697,7 @@ export class LoansComponent implements OnInit {
     const payload: LoanPayload = {
       name: String(value.name || ''),
       kind,
+      debtType: (value.debtType || 'other') as DebtType,
       principal: Number(value.principal || 0),
       currency: (value.currency || 'USD') as 'USD' | 'NIO',
       accountId: String(value.accountId || ''),
@@ -1386,12 +1723,10 @@ export class LoansComponent implements OnInit {
       payload.interestRatePercent = Number(value.interestRatePercent || 0);
     }
 
-    if (this.editing) {
-      payload.currentBalance = Number(value.currentBalance || 0);
-      if (this.isLocked) {
-        // The original figure is history; only the balance moves.
-        delete (payload as Partial<LoanPayload>).principal;
-      }
+    if (this.editing && this.isLocked) {
+      // The original figure is history. A balance is corrected with
+      // "Adjust balance", never through this form.
+      delete (payload as Partial<LoanPayload>).principal;
     }
 
     const request = this.editing
@@ -1444,13 +1779,13 @@ export class LoansComponent implements OnInit {
    * left cuts capital, and interest left unpaid is added to the balance.
    */
   paymentSplit() {
-    const empty = { interest: 0, principal: 0, capitalized: 0, balanceAfter: 0 };
     if (!this.payment) {
-      return empty;
+      return { interest: 0, principal: 0, capitalized: 0, balanceAfter: 0 };
     }
-    const paid = Number(this.payment.amount || 0);
-    const loan = this.payment.loan;
+    return this.splitFor(this.payment.loan, Number(this.payment.amount || 0));
+  }
 
+  private splitFor(loan: LoanItem | null, paid: number) {
     if (!loan || loan.kind !== 'interest_bearing') {
       const balance = loan?.currentBalance ?? 0;
       const principal = Math.min(paid, balance);
@@ -1608,6 +1943,330 @@ export class LoansComponent implements OnInit {
       });
   }
 
+  // ----------------------------------------------------- adjust balance
+
+  /** "C$1,500.00" / "$40.96": the symbol and thousands separators. */
+  money(amount: number, currency: 'USD' | 'NIO'): string {
+    const value = Number(amount || 0);
+    const sign = value < 0 ? '-' : '';
+    return `${sign}${this.symbol(currency)}${Math.abs(value).toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  }
+
+  openAdjust(item: LoanItem) {
+    this.actionError = '';
+    this.adjust = {
+      loan: item,
+      newBalance: item.currentBalance,
+      reason: '',
+      date: this.todayLocal(),
+    };
+  }
+
+  adjustDelta(): number {
+    if (!this.adjust) return 0;
+    return Math.round((Number(this.adjust.newBalance || 0) - this.adjust.loan.currentBalance) * 100) / 100;
+  }
+
+  adjustValid(): boolean {
+    if (!this.adjust) return false;
+    const balance = Number(this.adjust.newBalance);
+    return (
+      Number.isFinite(balance) &&
+      balance >= 0 &&
+      this.adjust.reason.trim().length > 0 &&
+      (this.adjustDelta() !== 0 || this.adjust.loan.settledButOwed === true)
+    );
+  }
+
+  adjustOutcome(): string {
+    if (!this.adjust) return '';
+    const balance = Number(this.adjust.newBalance || 0);
+    if (balance > 0) return 'The debt is active again and its payments are scheduled from the next due date.';
+    return 'With nothing owed the debt is marked settled and its future payments are removed.';
+  }
+
+  submitAdjust() {
+    if (!this.adjust || !this.adjustValid()) return;
+    const a = this.adjust;
+    this.isWorking = true;
+    this.actionError = '';
+    this.loansApi
+      .adjust(a.loan._id, {
+        newBalance: Number(a.newBalance),
+        reason: a.reason.trim(),
+        date: a.date ? new Date(a.date + 'T12:00:00').toISOString() : undefined,
+      })
+      .subscribe({
+        next: () => {
+          this.isWorking = false;
+          this.adjust = null;
+          this.refreshAll();
+        },
+        error: (err) => {
+          this.actionError = this.apiError(err, 'Unable to adjust the balance');
+          this.isWorking = false;
+        },
+      });
+  }
+
+  async undoAdjustment(loan: LoanItem, adjustmentId: string) {
+    const adjustment = (loan.balanceAdjustments ?? []).find((a) => a._id === adjustmentId);
+    const ok = await this.confirmDialog.open({
+      title: 'Undo balance adjustment',
+      message: adjustment
+        ? `${loan.name} goes back to ${this.money(adjustment.previousBalance, loan.currency)} (and its previous state).`
+        : 'The previous balance comes back.',
+      confirmText: 'Undo adjustment',
+      danger: true,
+    });
+    if (!ok) return;
+    this.isWorking = true;
+    this.actionError = '';
+    this.loansApi.undoAdjustment(loan._id, adjustmentId).subscribe({
+      next: () => {
+        this.isWorking = false;
+        this.refreshAll();
+      },
+      error: (err) => {
+        this.actionError = this.apiError(err, 'Unable to undo this adjustment');
+        this.isWorking = false;
+      },
+    });
+  }
+
+  /** Reloads the list, the month and, if open, the history modal. */
+  private refreshAll() {
+    this.loadLoans();
+    this.loadMonth();
+    this.plannedByMonth.clear();
+    if (this.schedule) this.reloadSchedule();
+  }
+
+  // ------------------------------------------------ record payment (abono)
+
+  openAbono(item: LoanItem) {
+    this.actionError = '';
+    const amount = item.kind === 'interest_bearing' ? item.nextInterestDue : item.installmentAmount;
+    this.abono = {
+      loan: item,
+      amount: Math.min(amount, this.maxPayable(item)),
+      accountId: this.resolveAccountId(item),
+      date: this.todayLocal(),
+      note: '',
+      apply: false,
+      installment: null,
+      key: this.newKey(),
+    };
+    this.abonoDateChanged();
+  }
+
+  private newKey(): string {
+    const c = globalThis.crypto as Crypto | undefined;
+    return c?.randomUUID ? c.randomUUID() : `k-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+
+  /** "YYYY-MM-1" / "YYYY-MM-2": the UTC fortnight of a date (the planner's period). */
+  private fortnightKey(date: Date): string {
+    return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${date.getUTCDate() <= 15 ? 1 : 2}`;
+  }
+
+  /** Finds the planned instalment due in the same fortnight as the payment date. */
+  abonoDateChanged() {
+    const current = this.abono;
+    if (!current || !current.date) return;
+    const paidAt = new Date(current.date + 'T12:00:00');
+    const monthKey = current.date.slice(0, 7);
+    const pick = (items: LoanPaymentOccurrence[]) => {
+      if (this.abono !== current) return;
+      const key = this.fortnightKey(paidAt);
+      const match =
+        items
+          .filter((o) => this.resolveLoanId(o) === current.loan._id && o.status === 'planned' && !o.adhoc)
+          .filter((o) => this.fortnightKey(new Date(o.date)) === key)
+          .sort(
+            (x, y) =>
+              Math.abs(new Date(x.date).getTime() - paidAt.getTime()) -
+              Math.abs(new Date(y.date).getTime() - paidAt.getTime()),
+          )[0] ?? null;
+      current.installment = match;
+      current.apply = Boolean(match);
+    };
+    const cached = this.plannedByMonth.get(monthKey);
+    if (cached) {
+      pick(cached);
+      return;
+    }
+    this.loansApi.occurrences(monthKey).subscribe({
+      next: (items) => {
+        this.plannedByMonth.set(monthKey, items);
+        pick(items);
+      },
+      error: () => pick([]),
+    });
+  }
+
+  private maxPayable(loan: LoanItem): number {
+    const interest = loan.kind === 'interest_bearing' ? loan.nextInterestDue : 0;
+    return Math.round((loan.currentBalance + interest) * 100) / 100;
+  }
+
+  abonoMax(): number {
+    return this.abono ? this.maxPayable(this.abono.loan) : 0;
+  }
+
+  abonoTooMuch(): boolean {
+    return Boolean(this.abono && Number(this.abono.amount || 0) > this.abonoMax() + 0.001);
+  }
+
+  abonoSplit() {
+    if (!this.abono) return { interest: 0, principal: 0, capitalized: 0, balanceAfter: 0 };
+    return this.splitFor(this.abono.loan, Math.min(Number(this.abono.amount || 0), this.abonoMax()));
+  }
+
+  abonoAccount(): AccountItem | undefined {
+    return this.accounts.find((a) => a._id === this.abono?.accountId);
+  }
+
+  abonoCrossCurrency(): boolean {
+    const account = this.abonoAccount();
+    return Boolean(this.abono && account && account.currency !== this.abono.loan.currency);
+  }
+
+  abonoRate(): number {
+    return this.abono?.loan.exchangeRate || this.fxRate;
+  }
+
+  abonoAccountCharge(): number {
+    if (!this.abono) return 0;
+    const account = this.abonoAccount();
+    const amount = Number(this.abono.amount || 0);
+    if (!account || account.currency === this.abono.loan.currency) return amount;
+    const rate = this.abonoRate();
+    return Math.round((account.currency === 'USD' ? amount / rate : amount * rate) * 100) / 100;
+  }
+
+  submitAbono() {
+    const a = this.abono;
+    if (!a || this.isWorking) return;
+    this.isWorking = true;
+    this.actionError = '';
+    this.loansApi
+      .recordPayment(a.loan._id, {
+        amount: Number(a.amount),
+        accountId: a.accountId,
+        date: a.date ? new Date(a.date + 'T12:00:00').toISOString() : undefined,
+        note: a.note?.trim() || undefined,
+        applyToInstallment: Boolean(a.installment && a.apply),
+        idempotencyKey: a.key,
+      })
+      .subscribe({
+        next: () => {
+          this.isWorking = false;
+          this.abono = null;
+          this.refreshAll();
+        },
+        error: (err) => {
+          this.actionError = this.apiError(err, 'Unable to record this payment');
+          this.isWorking = false;
+        },
+      });
+  }
+
+  async undoPayment(row: LoanScheduleRow) {
+    if (!row.occurrenceId || !this.schedule) return;
+    const loan = this.schedule.loan;
+    const ok = await this.confirmDialog.open({
+      title: 'Undo payment',
+      message: `The ${this.money(row.paid, loan.currency)} payment of ${loan.name} is voided and the balance goes back to ${this.money(row.balanceBefore ?? row.balanceAfter + row.principal, loan.currency)}.`,
+      confirmText: 'Undo payment',
+      danger: true,
+    });
+    if (!ok) return;
+    this.isWorking = true;
+    this.actionError = '';
+    this.loansApi.unconfirmOccurrence(row.occurrenceId).subscribe({
+      next: () => {
+        this.isWorking = false;
+        this.refreshAll();
+      },
+      error: (err) => {
+        this.actionError = this.apiError(err, 'Unable to undo this payment');
+        this.isWorking = false;
+      },
+    });
+  }
+
+  // --------------------------------------------------- tabs and totals
+
+  debtTypeLabel(type: DebtType | undefined): string {
+    return DEBT_TYPE_LABELS[type ?? 'other'];
+  }
+
+  /** Active = still alive or still owing; Settled = closed with nothing owed. */
+  private matchesStatus(loan: LoanItem): boolean {
+    if (loan.status === 'cancelled') return false;
+    const settled = loan.status === 'settled' && !loan.settledButOwed;
+    if (this.statusFilter === 'active') return !settled;
+    if (this.statusFilter === 'settled') return settled;
+    return true;
+  }
+
+  private debtTypeOf(loan: LoanItem): DebtType {
+    return loan.debtType ?? 'other';
+  }
+
+  debtTabs(): Array<{ key: 'all' | DebtType; label: string; count: number }> {
+    const inStatus = this.loans.filter((l) => this.matchesStatus(l));
+    const count = (type: DebtType) => inStatus.filter((l) => this.debtTypeOf(l) === type).length;
+    return [
+      { key: 'all', label: 'All', count: inStatus.length },
+      { key: 'store_credit', label: 'Store credits', count: count('store_credit') },
+      { key: 'personal_loan', label: 'Personal loans', count: count('personal_loan') },
+      { key: 'other', label: 'Other', count: count('other') },
+    ];
+  }
+
+  visibleLoans(): LoanItem[] {
+    return this.loans.filter(
+      (l) =>
+        this.matchesStatus(l) && (this.debtFilter === 'all' || this.debtTypeOf(l) === this.debtFilter),
+    );
+  }
+
+  /** Owed in the current tab, per currency (a settled-but-owed row still owes). */
+  tabOwed(currency: 'USD' | 'NIO'): number {
+    return this.visibleLoans()
+      .filter((l) => l.currency === currency)
+      .reduce((sum, l) => sum + (l.currentBalance || 0), 0);
+  }
+
+  // ------------------------------------------ duplicate recurring expense
+
+  async disableRecurring(loan: LoanItem, recurring: { _id: string; name: string }) {
+    const ok = await this.confirmDialog.open({
+      title: 'Disable recurring expense',
+      message: `Disable “${recurring.name}”? Its future payments stop being scheduled. Record the payments of “${loan.name}” here in Loans instead, so its balance goes down. Past movements are not touched.`,
+      confirmText: 'Disable it',
+      danger: true,
+    });
+    if (!ok) return;
+    this.isWorking = true;
+    this.actionError = '';
+    this.recurringApi.update(recurring._id, { isActive: false }).subscribe({
+      next: () => {
+        this.isWorking = false;
+        this.loadLoans();
+      },
+      error: (err) => {
+        this.actionError = this.apiError(err, 'Unable to disable the recurring expense');
+        this.isWorking = false;
+      },
+    });
+  }
+
   openSchedule(item: LoanItem) {
     this.scheduleLoanId = item._id;
     this.projectionPayment =
@@ -1690,7 +2349,7 @@ export class LoansComponent implements OnInit {
   /** Live example of what the rate means on the principal entered. */
   get interestPreview(): string {
     const principal = this.isLocked
-      ? Number(this.form.value.currentBalance || 0)
+      ? Number(this.editing?.currentBalance || 0)
       : Number(this.form.value.principal || 0);
     const rate = Number(this.form.value.interestRatePercent || 0);
     if (!principal || !rate) {
@@ -1719,6 +2378,7 @@ export class LoansComponent implements OnInit {
   }
 
   statusClass(item: LoanItem): string {
+    if (item.settledButOwed) return 'bg-amber-100 text-amber-800';
     if (item.status === 'settled') return 'bg-emerald-100 text-emerald-800';
     return item.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500';
   }
@@ -1810,7 +2470,7 @@ export class LoansComponent implements OnInit {
 
   totalOutstanding(currency: 'USD' | 'NIO'): number {
     return this.loans
-      .filter((l) => l.status === 'active' && l.currency === currency)
+      .filter((l) => l.status !== 'cancelled' && l.currency === currency)
       .reduce((sum, l) => sum + (l.currentBalance || 0), 0);
   }
 

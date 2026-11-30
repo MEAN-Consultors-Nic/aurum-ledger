@@ -5,12 +5,14 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { RequestUser } from '../common/types/request-user.type';
+import { AdjustLoanBalanceDto } from './dto/adjust-balance.dto';
 import { ConfirmLoanPaymentDto } from './dto/confirm-occurrence.dto';
 import { CreateLoanDto } from './dto/create-loan.dto';
 import { FilterLoanDto } from './dto/filter-loan.dto';
 import { LoanMaintenanceDto } from './dto/maintenance.dto';
 import { LoanOccurrenceQueryDto } from './dto/occurrence-query.dto';
 import { PayoffLoanDto } from './dto/payoff-loan.dto';
+import { RecordLoanPaymentDto } from './dto/record-payment.dto';
 import { LoanProjectionQueryDto } from './dto/projection-query.dto';
 import { UpdateLoanDto } from './dto/update-loan.dto';
 import { LoansService } from './loans.service';
@@ -77,6 +79,12 @@ export class LoansController {
     return this.loansService.resetAll(dto.confirm === true);
   }
 
+  /** Debts that look like an active recurring expense (same obligation set up twice). */
+  @Get('duplicates')
+  findDuplicates() {
+    return this.loansService.findDuplicates();
+  }
+
   @Get(':id')
   findById(@Param('id') id: string) {
     return this.loansService.findById(id);
@@ -92,6 +100,36 @@ export class LoansController {
   @Post(':id/payoff/undo')
   undoPayoff(@Param('id') id: string, @CurrentUser() user: RequestUser) {
     return this.loansService.undoPayoff(id, user?._id);
+  }
+
+  /** Corrects the balance to the lender's figure. No transaction; principal untouched. */
+  @Post(':id/adjust')
+  adjustBalance(
+    @Param('id') id: string,
+    @Body() dto: AdjustLoanBalanceDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.loansService.adjustBalance(id, dto, user?._id);
+  }
+
+  /** Undoes the last balance adjustment. */
+  @Post(':id/adjust/:adjustmentId/undo')
+  undoAdjustment(
+    @Param('id') id: string,
+    @Param('adjustmentId') adjustmentId: string,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.loansService.undoAdjustment(id, adjustmentId, user?._id);
+  }
+
+  /** An off-schedule payment (abono) of any amount from a chosen account. */
+  @Post(':id/payments')
+  recordPayment(
+    @Param('id') id: string,
+    @Body() dto: RecordLoanPaymentDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.loansService.recordPayment(id, dto, user?._id);
   }
 
   @Get(':id/schedule')

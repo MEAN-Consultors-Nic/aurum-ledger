@@ -1,4 +1,5 @@
 import { Component, OnDestroy, OnInit } from '@angular/core';
+import { duplicateLoanLine } from '../../core/utils/duplicate-names';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -258,6 +259,7 @@ const SECTIONS: Array<{ kind: PlanLineKind; title: string; hint: string }> = [
               <span *ngIf="l.status === 'carried'" class="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">Moved to {{ shortPeriod(l.carriedToPeriod) }}</span>
               <span *ngIf="l.repeat" class="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700" title="Copied into the next fortnight">Repeats</span>
               <span *ngIf="l.status === 'applying'" class="text-[10px] font-semibold text-slate-500">Applying…</span>
+              <span *ngIf="duplicateOf(l) as dup" class="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800" data-testid="duplicate-hint" title="A loan line with a similar name is in this plan. Record the payment in Loans so its balance goes down, and disable this recurring expense.">Duplicate of loan {{ dup.name }}?</span>
             </div>
             <div class="mt-0.5 text-xs text-slate-500">
               <span *ngIf="l.dueDay">Due {{ dayLabel(l.dueDay) }}</span>
@@ -1564,6 +1566,11 @@ export class FortnightPlannerComponent implements OnInit, OnDestroy {
       default:
         return l.overdue ? 'border-rose-400 bg-white' : 'border-slate-300 bg-white';
     }
+  }
+
+  /** Hint when this recurring line looks like a loan line of the same plan. */
+  duplicateOf(l: PlanLine) {
+    return duplicateLoanLine(l, this.detail?.plan?.lines ?? []);
   }
 
   sourceBadge(l: PlanLine) {

@@ -6,6 +6,8 @@ import {
   LoanItem,
   LoanPayload,
   LoanPaymentOccurrence,
+  LoanPaymentPayload,
+  LoanPaymentResult,
   LoanSchedule,
 } from '../models/loan.model';
 
@@ -35,6 +37,47 @@ export class LoansApiService {
 
   remove(id: string) {
     return this.http.delete<LoanItem>(`${environment.apiUrl}/loans/${id}`);
+  }
+
+  /** Corrects the balance to the lender's figure. No money moves; principal untouched. */
+  adjust(id: string, payload: { newBalance: number; reason: string; date?: string }) {
+    return this.http.post<LoanItem>(`${environment.apiUrl}/loans/${id}/adjust`, payload);
+  }
+
+  undoAdjustment(id: string, adjustmentId: string) {
+    return this.http.post<LoanItem>(
+      `${environment.apiUrl}/loans/${id}/adjust/${adjustmentId}/undo`,
+      {},
+    );
+  }
+
+  /** Off-schedule payment (abono) of any amount from a chosen account. */
+  recordPayment(id: string, payload: LoanPaymentPayload) {
+    return this.http.post<LoanPaymentResult>(`${environment.apiUrl}/loans/${id}/payments`, payload);
+  }
+
+  /** Debts that look like an active recurring expense. */
+  duplicates() {
+    return this.http.get<
+      Array<{
+        loanId: string;
+        loanName: string;
+        loanBalance: number;
+        loanCurrency: 'USD' | 'NIO';
+        loanStatus: string;
+        recurringId: string;
+        recurringName: string;
+        recurringAmount: number;
+        recurringCurrency: 'USD' | 'NIO';
+      }>
+    >(`${environment.apiUrl}/loans/duplicates`);
+  }
+
+  unconfirmOccurrence(id: string) {
+    return this.http.post<LoanPaymentOccurrence>(
+      `${environment.apiUrl}/loans/occurrences/${id}/unconfirm`,
+      {},
+    );
   }
 
   /** Pays the loan off in full (amount in the debt's currency). */

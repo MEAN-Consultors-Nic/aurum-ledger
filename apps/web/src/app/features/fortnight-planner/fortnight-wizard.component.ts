@@ -1,4 +1,5 @@
 import { Component, EventEmitter, Input, OnChanges, Output } from '@angular/core';
+import { duplicateLoanLine } from '../../core/utils/duplicate-names';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Observable } from 'rxjs';
@@ -255,6 +256,7 @@ const GROUPS: Array<{ key: GroupKey; title: string; hint: string }> = [
             <span *ngIf="l.carriedFromPeriod" class="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">Carried over</span>
             <span *ngIf="!editable(l)" class="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">{{ l.kind === 'income' ? 'Received' : 'Paid' }}{{ l.source !== 'manual' ? ' in ' + badge(l).label : '' }}</span>
             <span *ngIf="l.status === 'planned' && l.note === 'Omitted at the source'" class="text-[10px] font-semibold uppercase text-amber-700">Still omitted in {{ badge(l).label }} · put back when paid</span>
+            <span *ngIf="duplicateOf(l) as dup" class="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800" data-testid="duplicate-hint">Duplicate of loan {{ dup.name }}?</span>
             <span *ngIf="l.status === 'skipped'" class="text-[10px] font-semibold uppercase text-slate-400">{{ l.note === 'Omitted at the source' ? 'Omitted in ' + badge(l).label + ' · tick to put it back' : 'Left out' }}</span>
           </div>
           <div class="mt-0.5 text-xs text-slate-500">
@@ -561,6 +563,11 @@ export class FortnightWizardComponent implements OnChanges {
     if (!day) return '';
     const [y, m, d] = day.split('-').map(Number);
     return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+
+  /** Hint when this recurring line looks like a loan line of the same plan. */
+  duplicateOf(l: PlanLine) {
+    return duplicateLoanLine(l, this.lines());
   }
 
   badge(l: PlanLine) {
