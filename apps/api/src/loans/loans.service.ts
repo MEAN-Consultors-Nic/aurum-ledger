@@ -367,15 +367,21 @@ export class LoansService {
     const rate = await this.fxRate();
     const accountAmount = this.convert(paidAmount, loan.currency, account.currency, rate);
 
-    // Use the scheduled payment closest to the payoff date (the one a
-    // fortnight plan most likely holds); otherwise create one for it.
+    // Use a scheduled payment in the same fortnight as the payoff (the one a
+    // fortnight plan holds), so the payoff lands where it was paid. A payment
+    // due in another fortnight is never borrowed: that would show the payoff
+    // as paid in a later plan. Otherwise create one on the payoff date.
+    const fortnight = (d: Date) =>
+      `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate() <= 15 ? 1 : 2}`;
     const plannedOnes = await this.occurrenceModel.find({ loanId: loan._id, status: 'planned' });
     let occurrence =
-      plannedOnes.sort(
-        (x, y) =>
-          Math.abs(x.date.getTime() - paidDate.getTime()) -
-          Math.abs(y.date.getTime() - paidDate.getTime()),
-      )[0] ?? null;
+      plannedOnes
+        .filter((o) => fortnight(o.date) === fortnight(paidDate))
+        .sort(
+          (x, y) =>
+            Math.abs(x.date.getTime() - paidDate.getTime()) -
+            Math.abs(y.date.getTime() - paidDate.getTime()),
+        )[0] ?? null;
     const created = !occurrence;
     if (!occurrence) {
       const settledCount = await this.occurrenceModel.countDocuments({

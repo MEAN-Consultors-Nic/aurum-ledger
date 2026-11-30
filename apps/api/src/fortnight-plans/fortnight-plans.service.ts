@@ -1632,6 +1632,22 @@ export class FortnightPlansService {
       plan._id,
       occurrences.map((occ) => occ.occurrenceId),
     );
+    // Applied source lines whose movement was voided in its own module (an
+    // undo from Loans, Recurring expenses…): the money is back, so the line
+    // must not keep showing as paid.
+    const appliedTxIds = plan.lines
+      .filter((l) => l.status === 'applied' && l.source !== 'manual' && l.transactionId)
+      .map((l) => l.transactionId as Types.ObjectId);
+    const voidedTx = new Set(
+      appliedTxIds.length === 0
+        ? []
+        : (
+            await this.transactionModel
+              .find({ _id: { $in: appliedTxIds }, voidedAt: { $ne: null } })
+              .select('_id')
+              .lean()
+          ).map((t) => t._id.toString()),
+    );
 
     const ops: AnyBulkWriteOperation<FortnightPlanDocument>[] = [];
     const setLine = (
@@ -1676,6 +1692,29 @@ export class FortnightPlansService {
 
       const key = line.sourceOccurrenceId.toString();
       const occ = byId.get(key);
+
+      if (
+        line.status === 'applied' &&
+        line.transactionId &&
+        voidedTx.has(line.transactionId.toString())
+      ) {
+        const inWindow =
+          !!occ && occ.date >= period.start && occ.date <= period.end;
+        if (!occ || (!inWindow && !line.carriedFromPeriod)) {
+          pullLine(line, 'applied');
+        } else if (occ.status === 'confirmed') {
+          // Paid again with a new movement: follow it.
+          setLine(line, 'applied', this.appliedFromOccurrence(occ));
+        } else {
+          setLine(
+            line,
+            'applied',
+            { 'lines.$.status': occ.status === 'omitted' ? 'skipped' : 'planned' },
+            this.appliedFieldsUnset(),
+          );
+        }
+        continue;
+      }
 
       if (!occ) {
         // The schedule no longer has it (loan rebuilt, template removed).

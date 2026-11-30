@@ -277,7 +277,7 @@ const GROUPS: Array<{ key: GroupKey; title: string; hint: string }> = [
               {{ fmt(l.appliedAmount ?? l.plannedAmount, l.currency) }}
             </span>
           </ng-template>
-          <span class="hidden w-24 text-right text-[11px] text-slate-400 sm:inline">{{ secondary(l.plannedAmount, l.currency) }}</span>
+          <span class="hidden w-24 text-right text-[11px] text-slate-400 sm:inline">{{ secondary(l.appliedAmount ?? l.plannedAmount, l.currency) }}</span>
           <button *ngIf="l.source === 'manual' && editable(l)" type="button" (click)="remove(l)" [disabled]="busy"
             class="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50" [attr.aria-label]="'Remove ' + l.name">✕</button>
         </div>
