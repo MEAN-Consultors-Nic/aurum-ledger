@@ -59,6 +59,16 @@ type UnplannedForm = {
   note: string;
 };
 
+type StatusFilter = 'all' | 'todo' | 'overdue' | 'done' | 'skipped' | 'moved';
+
+type LineGroup = {
+  key: 'todo' | 'done' | 'inactive';
+  label: string;
+  lines: PlanLine[];
+  total: Money;
+  overdue: number;
+};
+
 const VIEW_KEY = 'helm_planner_currency_view';
 const SECTIONS: Array<{ kind: PlanLineKind; title: string; hint: string }> = [
   { kind: 'income', title: 'Income', hint: 'What you expect to receive this fortnight.' },
@@ -204,6 +214,92 @@ const SECTIONS: Array<{ kind: PlanLineKind; title: string; hint: string }> = [
           <div class="mt-2 text-[11px] text-slate-400">1 USD = C$ {{ detail!.fxRate }} · change it in Settings</div>
         </section>
 
+        <!-- FILTERS -->
+        <section class="sticky top-0 z-20 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white/95 px-4 py-3 shadow-sm backdrop-blur">
+          <div class="relative min-w-[200px] flex-1 sm:max-w-xs">
+            <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true">⌕</span>
+            <input [(ngModel)]="search" name="planner-search" type="search" placeholder="Search by name, account or category…"
+              class="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-sm" [attr.aria-label]="'Search items'" />
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by status">
+            <button *ngFor="let f of statusFilters" type="button" (click)="setStatusFilter(f.key)"
+              [attr.aria-pressed]="statusFilter === f.key"
+              class="flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition"
+              [ngClass]="chipClass(f.key)">
+              {{ f.label }}
+              <span class="rounded-full px-1.5 text-[10px]" [ngClass]="statusFilter === f.key ? 'bg-white/20' : 'bg-slate-100 text-slate-500'">{{ statusCounts()[f.key] }}</span>
+            </button>
+          </div>
+          <button *ngIf="filtersActive()" type="button" (click)="clearFilters()"
+            class="ml-auto text-xs font-semibold text-slate-500 underline hover:text-slate-800">Clear filters</button>
+        </section>
+
+        <!-- one plan line (used by every group) -->
+        <ng-template #lineRow let-l>
+          <!-- status -->
+          <div class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs"
+            [ngClass]="statusDot(l)" [attr.title]="l.status">
+            <span *ngIf="l.status === 'applied'">✓</span>
+            <span *ngIf="l.status === 'carried'">→</span>
+            <span *ngIf="l.status === 'applying'" class="animate-pulse">•</span>
+          </div>
+
+          <!-- name -->
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="font-medium text-slate-900" [class.line-through]="l.status === 'skipped'">{{ l.name }}</span>
+              <span class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase" [ngClass]="sourceBadge(l).cls">{{ sourceBadge(l).label }}</span>
+              <span *ngIf="l.overdue" class="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">Overdue</span>
+              <span *ngIf="l.carriedFromPeriod" class="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">From {{ shortPeriod(l.carriedFromPeriod) }}</span>
+              <span *ngIf="l.status === 'carried'" class="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">Moved to {{ shortPeriod(l.carriedToPeriod) }}</span>
+              <span *ngIf="l.repeat" class="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700" title="Copied into the next fortnight">Repeats</span>
+              <span *ngIf="l.status === 'applying'" class="text-[10px] font-semibold text-slate-500">Applying…</span>
+            </div>
+            <div class="mt-0.5 text-xs text-slate-500">
+              <span *ngIf="l.dueDay">Due {{ dayLabel(l.dueDay) }}</span>
+              <span *ngIf="l.accountName"> · {{ l.kind === 'income' ? 'into' : 'from' }} {{ l.accountName }}</span>
+              <span *ngIf="l.toAccountName"> → {{ l.toAccountName }}</span>
+              <span *ngIf="l.categoryName"> · {{ l.categoryName }}</span>
+              <span *ngIf="l.meta?.loanBalance !== undefined && l.source === 'loan'"> · balance {{ fmt(l.meta!.loanBalance!, l.currency) }}</span>
+              <span *ngIf="l.appliedDay"> · done {{ dayLabel(l.appliedDay) }}</span>
+              <span *ngIf="l.status === 'applied' && l.source !== 'manual'"> · recorded in {{ sourceBadge(l).label }}</span>
+              <span *ngIf="l.note" class="italic"> · {{ l.note === 'Omitted at the source' ? (l.status === 'planned' ? 'Still omitted in ' + sourceBadge(l).label + ' — put back when you apply it' : 'Omitted in ' + sourceBadge(l).label + ' — Restore puts it back') : l.note }}</span>
+            </div>
+          </div>
+
+          <!-- amounts -->
+          <div class="w-32 text-right">
+            <div class="text-sm font-semibold text-slate-900">{{ fmt(l.plannedAmount, l.currency) }}</div>
+            <div *ngIf="secondary(l.plannedAmount, l.currency) as alt" class="text-[11px] text-slate-400">≈ {{ alt }}</div>
+          </div>
+          <div class="w-32 text-right">
+            <ng-container *ngIf="l.status === 'applied'; else notApplied">
+              <div class="text-sm font-semibold" [ngClass]="variance(l) === 0 ? 'text-emerald-700' : 'text-amber-700'">
+                {{ fmt(l.appliedAmount ?? l.plannedAmount, l.currency) }}
+              </div>
+              <div *ngIf="variance(l) !== 0" class="text-[11px] text-amber-700">{{ variance(l) > 0 ? '+' : '' }}{{ fmt(variance(l), l.currency) }} vs plan</div>
+              <div *ngIf="variance(l) === 0 && l.appliedAccountCurrency && l.appliedAccountCurrency !== l.currency" class="text-[11px] text-slate-400">
+                {{ fmt(l.appliedAccountAmount ?? 0, l.appliedAccountCurrency) }} charged
+              </div>
+            </ng-container>
+            <ng-template #notApplied><div class="text-sm text-slate-300">—</div></ng-template>
+          </div>
+
+          <!-- actions -->
+          <div class="flex w-40 items-center justify-end gap-1.5" *ngIf="isOpen()">
+            <button *ngIf="l.status === 'planned'" (click)="openApply(l)" [disabled]="busyLine === l._id"
+              class="rounded-lg px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-white transition disabled:opacity-50"
+              [ngClass]="l.overdue ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'">
+              {{ l.kind === 'income' ? 'Received' : 'Apply' }}
+            </button>
+            <button *ngIf="l.status === 'skipped'" (click)="act('restore', l)" [disabled]="busyLine === l._id"
+              class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+              Restore
+            </button>
+            <app-action-menu [items]="lineActions(l)" />
+          </div>
+        </ng-template>
+
         <!-- SECTIONS -->
         <section *ngFor="let section of sections" class="rounded-xl border border-slate-200 bg-white shadow-sm">
           <div class="flex flex-wrap items-end justify-between gap-2 border-b border-slate-100 px-5 py-4">
@@ -217,77 +313,47 @@ const SECTIONS: Array<{ kind: PlanLineKind; title: string; hint: string }> = [
             </div>
           </div>
 
-          <ul class="divide-y divide-slate-100">
-            <li *ngFor="let l of linesOf(section.kind); trackBy: trackLine"
-              class="flex flex-wrap items-center gap-3 px-5 py-3"
-              [ngClass]="{ 'bg-rose-50/40': l.overdue, 'opacity-60': l.status === 'skipped' || l.status === 'carried' }">
-              <!-- status -->
-              <div class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs"
-                [ngClass]="statusDot(l)" [attr.title]="l.status">
-                <span *ngIf="l.status === 'applied'">✓</span>
-                <span *ngIf="l.status === 'carried'">→</span>
-                <span *ngIf="l.status === 'applying'" class="animate-pulse">•</span>
-              </div>
+          <!-- column headers -->
+          <div *ngIf="linesOf(section.kind).length > 0"
+            class="hidden items-center gap-3 border-b border-slate-100 px-5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400 sm:flex">
+            <div class="w-6 shrink-0"></div>
+            <div class="flex-1">Item</div>
+            <div class="w-32 text-right">Planned</div>
+            <div class="w-32 text-right">{{ section.kind === 'income' ? 'Received' : 'Paid' }}</div>
+            <div class="w-40" *ngIf="isOpen()"></div>
+          </div>
 
-              <!-- name -->
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="font-medium text-slate-900" [class.line-through]="l.status === 'skipped'">{{ l.name }}</span>
-                  <span class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase" [ngClass]="sourceBadge(l).cls">{{ sourceBadge(l).label }}</span>
-                  <span *ngIf="l.overdue" class="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">Overdue</span>
-                  <span *ngIf="l.carriedFromPeriod" class="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">From {{ shortPeriod(l.carriedFromPeriod) }}</span>
-                  <span *ngIf="l.status === 'carried'" class="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">Moved to {{ shortPeriod(l.carriedToPeriod) }}</span>
-                  <span *ngIf="l.repeat" class="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700" title="Copied into the next fortnight">Repeats</span>
-                  <span *ngIf="l.status === 'applying'" class="text-[10px] font-semibold text-slate-500">Applying…</span>
-                </div>
-                <div class="mt-0.5 text-xs text-slate-500">
-                  <span *ngIf="l.dueDay">Due {{ dayLabel(l.dueDay) }}</span>
-                  <span *ngIf="l.accountName"> · {{ l.kind === 'income' ? 'into' : 'from' }} {{ l.accountName }}</span>
-                  <span *ngIf="l.toAccountName"> → {{ l.toAccountName }}</span>
-                  <span *ngIf="l.categoryName"> · {{ l.categoryName }}</span>
-                  <span *ngIf="l.meta?.loanBalance !== undefined && l.source === 'loan'"> · balance {{ fmt(l.meta!.loanBalance!, l.currency) }}</span>
-                  <span *ngIf="l.appliedDay"> · done {{ dayLabel(l.appliedDay) }}</span>
-                  <span *ngIf="l.status === 'applied' && l.source !== 'manual'"> · recorded in {{ sourceBadge(l).label }}</span>
-                  <span *ngIf="l.note" class="italic"> · {{ l.note === 'Omitted at the source' ? (l.status === 'planned' ? 'Still omitted in ' + sourceBadge(l).label + ' — put back when you apply it' : 'Omitted in ' + sourceBadge(l).label + ' — Restore puts it back') : l.note }}</span>
-                </div>
+          <ng-container *ngFor="let g of groupsOf(section.kind); trackBy: trackGroup">
+            <!-- group header -->
+            <button type="button" *ngIf="g.key === 'inactive'; else plainGroupHeader" (click)="toggleInactive(section.kind)"
+              [attr.aria-expanded]="isGroupOpen(section.kind, g)"
+              class="flex w-full items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-5 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-500 hover:bg-slate-100">
+              <span>{{ isGroupOpen(section.kind, g) ? '▾' : '▸' }} {{ g.label }} · {{ g.lines.length }}</span>
+              <span class="normal-case tracking-normal">{{ isGroupOpen(section.kind, g) ? 'Hide' : 'Show' }}</span>
+            </button>
+            <ng-template #plainGroupHeader>
+              <div class="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-5 py-1.5 text-[11px] font-semibold uppercase tracking-wide"
+                [ngClass]="g.key === 'todo' ? 'text-slate-700' : 'text-emerald-700'">
+                <span>{{ g.label }} · {{ g.lines.length }}<span *ngIf="g.overdue > 0" class="ml-2 rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] normal-case tracking-normal text-rose-700">{{ g.overdue }} overdue</span></span>
+                <span class="normal-case tracking-normal text-slate-500">{{ primary(g.total) }}</span>
               </div>
+            </ng-template>
 
-              <!-- amounts -->
-              <div class="w-32 text-right">
-                <div class="text-sm font-semibold text-slate-900">{{ fmt(l.plannedAmount, l.currency) }}</div>
-                <div *ngIf="secondary(l.plannedAmount, l.currency) as alt" class="text-[11px] text-slate-400">≈ {{ alt }}</div>
-              </div>
-              <div class="w-32 text-right">
-                <ng-container *ngIf="l.status === 'applied'; else notApplied">
-                  <div class="text-sm font-semibold" [ngClass]="variance(l) === 0 ? 'text-emerald-700' : 'text-amber-700'">
-                    {{ fmt(l.appliedAmount ?? l.plannedAmount, l.currency) }}
-                  </div>
-                  <div *ngIf="variance(l) !== 0" class="text-[11px] text-amber-700">{{ variance(l) > 0 ? '+' : '' }}{{ fmt(variance(l), l.currency) }} vs plan</div>
-                  <div *ngIf="variance(l) === 0 && l.appliedAccountCurrency && l.appliedAccountCurrency !== l.currency" class="text-[11px] text-slate-400">
-                    {{ fmt(l.appliedAccountAmount ?? 0, l.appliedAccountCurrency) }} charged
-                  </div>
-                </ng-container>
-                <ng-template #notApplied><div class="text-sm text-slate-300">—</div></ng-template>
-              </div>
-
-              <!-- actions -->
-              <div class="flex w-40 items-center justify-end gap-1.5" *ngIf="isOpen()">
-                <button *ngIf="l.status === 'planned'" (click)="openApply(l)" [disabled]="busyLine === l._id"
-                  class="rounded-lg px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-white transition disabled:opacity-50"
-                  [ngClass]="l.overdue ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'">
-                  {{ l.kind === 'income' ? 'Received' : 'Apply' }}
-                </button>
-                <button *ngIf="l.status === 'skipped'" (click)="act('restore', l)" [disabled]="busyLine === l._id"
-                  class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                  Restore
-                </button>
-                <app-action-menu [items]="lineActions(l)" />
-              </div>
-            </li>
-          </ul>
+            <ul *ngIf="isGroupOpen(section.kind, g)" class="divide-y divide-slate-100 border-b border-slate-100 last:border-b-0">
+              <li *ngFor="let l of g.lines; trackBy: trackLine"
+                class="flex flex-wrap items-center gap-3 px-5 py-3"
+                [ngClass]="{ 'bg-rose-50/40': l.overdue && l.status === 'planned', 'opacity-60': l.status === 'skipped' || l.status === 'carried' }">
+                <ng-container *ngTemplateOutlet="lineRow; context: { $implicit: l }" />
+              </li>
+            </ul>
+          </ng-container>
 
           <div *ngIf="linesOf(section.kind).length === 0" class="px-5 py-6 text-center text-sm text-slate-400">
             Nothing here yet.
+          </div>
+          <div *ngIf="linesOf(section.kind).length > 0 && groupsOf(section.kind).length === 0" class="px-5 py-6 text-center text-sm text-slate-400">
+            No items match the filters.
+            <button type="button" (click)="clearFilters()" class="ml-1 font-semibold text-slate-600 underline hover:text-slate-900">Clear filters</button>
           </div>
 
           <!-- quick add -->
@@ -659,6 +725,14 @@ const SECTIONS: Array<{ kind: PlanLineKind; title: string; hint: string }> = [
 })
 export class FortnightPlannerComponent implements OnInit, OnDestroy {
   readonly sections = SECTIONS;
+  readonly statusFilters: Array<{ key: StatusFilter; label: string }> = [
+    { key: 'all', label: 'All' },
+    { key: 'todo', label: 'To do' },
+    { key: 'overdue', label: 'Overdue' },
+    { key: 'done', label: 'Done' },
+    { key: 'skipped', label: 'Skipped' },
+    { key: 'moved', label: 'Moved' },
+  ];
   readonly views: Array<{ key: CurrencyView; label: string }> = [
     { key: 'USD', label: 'USD' },
     { key: 'NIO', label: 'C$' },
@@ -693,6 +767,16 @@ export class FortnightPlannerComponent implements OnInit, OnDestroy {
   closePending: 'carry' | 'skip' = 'carry';
   /** The user asked to go back into the wizard on a plan already confirmed. */
   editing = false;
+
+  /** List filters (kept while moving between fortnights). */
+  statusFilter: StatusFilter = 'all';
+  search = '';
+  /** Sections whose "Skipped & moved" group the user opened. */
+  private inactiveOpen: Partial<Record<PlanLineKind, boolean>> = {};
+  /** Bumped on every new detail so the memoised groups recompute. */
+  private detailVersion = 0;
+  private groupCache = new Map<string, LineGroup[]>();
+  private countsCache: { key: string; value: Record<StatusFilter, number> } | null = null;
 
   private routeSub?: Subscription;
 
@@ -772,6 +856,8 @@ export class FortnightPlannerComponent implements OnInit, OnDestroy {
 
   setDetail(detail: FortnightDetail) {
     this.detail = detail;
+    this.detailVersion++;
+    this.groupCache.clear();
     this.loading = false;
     this.notes = detail.plan?.notes ?? '';
     for (const kind of ['income', 'expense', 'savings'] as PlanLineKind[]) {
@@ -867,6 +953,158 @@ export class FortnightPlannerComponent implements OnInit, OnDestroy {
 
   unplannedLines() {
     return (this.detail?.plan?.lines ?? []).filter((l) => l.unplanned);
+  }
+
+  // ------------------------------------------------------------- filters
+
+  setStatusFilter(filter: StatusFilter) {
+    this.statusFilter = this.statusFilter === filter ? 'all' : filter;
+  }
+
+  clearFilters() {
+    this.statusFilter = 'all';
+    this.search = '';
+  }
+
+  filtersActive() {
+    return this.statusFilter !== 'all' || this.search.trim() !== '';
+  }
+
+  chipClass(filter: StatusFilter) {
+    if (this.statusFilter === filter) {
+      return filter === 'overdue'
+        ? 'border-rose-600 bg-rose-600 text-white'
+        : 'border-slate-900 bg-slate-900 text-white';
+    }
+    if (filter === 'overdue' && this.statusCounts().overdue > 0) {
+      return 'border-rose-200 bg-white text-rose-700 hover:bg-rose-50';
+    }
+    return 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50';
+  }
+
+  /** How many planned lines fall under each status chip (search applied). */
+  statusCounts(): Record<StatusFilter, number> {
+    const key = `${this.detailVersion}|${this.searchKey()}`;
+    if (this.countsCache?.key === key) return this.countsCache.value;
+    const lines = (this.detail?.plan?.lines ?? []).filter(
+      (l) => !l.unplanned && this.matchesSearch(l),
+    );
+    const value = {} as Record<StatusFilter, number>;
+    for (const f of this.statusFilters) {
+      value[f.key] = lines.filter((l) => this.matchesStatus(l, f.key)).length;
+    }
+    this.countsCache = { key, value };
+    return value;
+  }
+
+  /**
+   * The section's lines split into what is left to do (overdue first, then by
+   * due date), what is done, and what was skipped or moved (collapsed).
+   */
+  groupsOf(kind: PlanLineKind): LineGroup[] {
+    const key = `${this.detailVersion}|${kind}|${this.statusFilter}|${this.searchKey()}`;
+    const cached = this.groupCache.get(key);
+    if (cached) return cached;
+
+    const lines = this.linesOf(kind).filter(
+      (l) => this.matchesStatus(l, this.statusFilter) && this.matchesSearch(l),
+    );
+    const byDue = (a: PlanLine, b: PlanLine) =>
+      (a.dueDay ?? '9999').localeCompare(b.dueDay ?? '9999') ||
+      a.name.localeCompare(b.name);
+    const todo = lines
+      .filter((l) => l.status === 'planned' || l.status === 'applying')
+      .sort((a, b) => Number(b.overdue) - Number(a.overdue) || byDue(a, b));
+    const done = lines.filter((l) => l.status === 'applied').sort(byDue);
+    const inactive = lines
+      .filter((l) => l.status === 'skipped' || l.status === 'carried')
+      .sort((a, b) => a.status.localeCompare(b.status) || byDue(a, b));
+
+    const groups: LineGroup[] = [];
+    const add = (groupKey: LineGroup['key'], label: string, items: PlanLine[], applied = false) => {
+      if (items.length === 0) return;
+      groups.push({
+        key: groupKey,
+        label,
+        lines: items,
+        total: this.sumLines(items, applied),
+        overdue: items.filter((l) => l.overdue && l.status === 'planned').length,
+      });
+    };
+    add('todo', kind === 'income' ? 'To receive' : 'To do', todo);
+    add('done', kind === 'income' ? 'Received' : 'Done', done, true);
+    add('inactive', 'Skipped & moved', inactive);
+
+    this.groupCache.set(key, groups);
+    return groups;
+  }
+
+  /** Skipped & moved stay folded unless asked for, searched or filtered to. */
+  isGroupOpen(kind: PlanLineKind, group: LineGroup) {
+    if (group.key !== 'inactive') return true;
+    return (
+      !!this.inactiveOpen[kind] ||
+      this.statusFilter === 'skipped' ||
+      this.statusFilter === 'moved' ||
+      this.search.trim() !== ''
+    );
+  }
+
+  toggleInactive(kind: PlanLineKind) {
+    this.inactiveOpen[kind] = !this.inactiveOpen[kind];
+  }
+
+  trackGroup(_: number, group: LineGroup) {
+    return group.key;
+  }
+
+  private matchesStatus(l: PlanLine, filter: StatusFilter) {
+    switch (filter) {
+      case 'todo':
+        return l.status === 'planned' || l.status === 'applying';
+      case 'overdue':
+        return l.status === 'planned' && l.overdue;
+      case 'done':
+        return l.status === 'applied';
+      case 'skipped':
+        return l.status === 'skipped';
+      case 'moved':
+        return l.status === 'carried';
+      default:
+        return true;
+    }
+  }
+
+  private matchesSearch(l: PlanLine) {
+    const q = this.searchKey();
+    if (!q) return true;
+    const text = [l.name, l.accountName, l.toAccountName, l.categoryName, this.sourceBadge(l).label]
+      .filter(Boolean)
+      .join(' ');
+    return this.normalize(text).includes(q);
+  }
+
+  private searchKey() {
+    return this.normalize(this.search.trim());
+  }
+
+  /** Lowercase without accents, so "credito" finds "Crédito". */
+  private normalize(text: string) {
+    return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  }
+
+  /** Planned (or applied) amounts of some lines, in both currencies. */
+  private sumLines(lines: PlanLine[], applied: boolean): Money {
+    const fx = this.detail?.fxRate || 1;
+    let usd = 0;
+    let nio = 0;
+    for (const l of lines) {
+      const amount = applied ? (l.appliedAmount ?? l.plannedAmount) : l.plannedAmount;
+      if (l.currency === 'NIO') nio += amount;
+      else usd += amount;
+    }
+    const totalUsd = usd + nio / fx;
+    return { USD: usd, NIO: nio, totalUsd, totalNio: totalUsd * fx };
   }
 
   bucket(kind: PlanLineKind) {
