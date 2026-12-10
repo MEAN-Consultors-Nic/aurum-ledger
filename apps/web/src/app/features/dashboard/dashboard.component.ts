@@ -1,17 +1,15 @@
 import { Component, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterLink } from '@angular/router';
+import { forkJoin, of } from 'rxjs';
+import { catchError } from 'rxjs/operators';
 import {
-  ApexAnnotations,
   ApexAxisChartSeries,
   ApexChart,
   ApexDataLabels,
-  ApexFill,
   ApexGrid,
   ApexLegend,
-  ApexMarkers,
   ApexPlotOptions,
-  ApexStroke,
   ApexTooltip,
   ApexXAxis,
   ApexYAxis,
@@ -21,76 +19,66 @@ import { AccountsApiService } from '../../core/services/accounts-api.service';
 import { AuthService } from '../../core/services/auth.service';
 import { ContractsApiService } from '../../core/services/contracts-api.service';
 import { EstimatesApiService } from '../../core/services/estimates-api.service';
-import { FinanceApiService } from '../../core/services/finance-api.service';
+import { LoansApiService } from '../../core/services/loans-api.service';
 import { NotificationsApiService } from '../../core/services/notifications-api.service';
 import { PlannedIncomesApiService } from '../../core/services/planned-incomes-api.service';
 import { RecurringExpensesApiService } from '../../core/services/recurring-expenses-api.service';
 import { ReportsApiService } from '../../core/services/reports-api.service';
+import { SubscriptionsApiService } from '../../core/services/subscriptions-api.service';
+import { TransactionsApiService } from '../../core/services/transactions-api.service';
 import { environment } from '../../../environments/environment';
 import { AccountItem } from '../../core/models/account.model';
-import { ContractItem } from '../../core/models/contract.model';
 import { DashboardOverview } from '../../core/models/dashboard.model';
-import {
-  FinanceByCategoryItem,
-  FinanceByClientItem,
-  FinanceOverview,
-} from '../../core/models/finance.model';
-import { LoanAlerts, LoanPaymentOccurrence } from '../../core/models/loan.model';
-import {
-  PlannedIncomeAlerts,
-  PlannedIncomeOccurrence,
-  PlannedIncomeSummary,
-} from '../../core/models/planned-income.model';
-import {
-  BudgetAlertItem,
-  RecurringExpenseAlerts,
-  RecurringExpenseOccurrence,
-} from '../../core/models/recurring-expense.model';
-import { TrendItem } from '../../core/models/report.model';
-import { SubscriptionAlerts, SubscriptionOccurrence } from '../../core/models/subscription.model';
+import { LoanItem, LoanPaymentOccurrence } from '../../core/models/loan.model';
+import { PlannedIncomeOccurrence } from '../../core/models/planned-income.model';
+import { BudgetAlertItem, RecurringExpenseOccurrence } from '../../core/models/recurring-expense.model';
+import { SubscriptionOccurrence } from '../../core/models/subscription.model';
+import { TransactionItem } from '../../core/models/transaction.model';
 
-type ActionGroup = {
-  key: string;
-  label: string;
-  count: number;
-  amountUsd: number;
-  tone: 'danger' | 'warning' | 'info';
+type Cur = 'USD' | 'NIO';
+type Multi = { USD: number; NIO: number };
+type Kind = 'income' | 'loan' | 'bill' | 'subscription';
+const zero = (): Multi => ({ USD: 0, NIO: 0 });
+
+/** One scheduled movement (planned income, loan payment, recurring expense or subscription). */
+type Flow = {
+  id: string;
+  kind: Kind;
+  name: string;
+  date: string; // YYYY-MM-DD
+  /** Amount in the currency of the account it moves (what the balance sees). */
+  amount: number;
+  currency: Cur;
+  status: 'planned' | 'confirmed' | 'omitted';
+  /** Id of the rule that generated it (recurring expense, loan…). */
+  sourceId: string;
+  /** Amount actually moved when confirmed. */
+  done: number;
   link: string;
 };
 
-type UpcomingItem = {
-  name: string;
-  date: string;
-  amount: number;
-  currency: 'USD' | 'NIO';
-  flow: 'in' | 'out';
-  source: 'planned-income' | 'recurring-expense' | 'loan' | 'subscription';
-};
+type Attention = { label: string; detail: string; link: string; tone: 'danger' | 'warning' | 'info' };
 
-type BudgetRow = {
-  categoryName: string;
-  spent: number;
-  budget: number;
-  currency: 'USD' | 'NIO';
-  usage: number;
-};
-
-type CashflowChartOptions = {
+type ChartOptions = {
   series: ApexAxisChartSeries;
   chart: ApexChart;
   xaxis: ApexXAxis;
   yaxis: ApexYAxis;
   plotOptions: ApexPlotOptions;
   dataLabels: ApexDataLabels;
-  stroke: ApexStroke;
-  fill: ApexFill;
   legend: ApexLegend;
-  markers: ApexMarkers;
   tooltip: ApexTooltip;
   grid: ApexGrid;
-  annotations: ApexAnnotations;
   colors: string[];
 };
+
+const KIND_META: Record<Kind, { label: string; dot: string; link: string }> = {
+  income: { label: 'Income', dot: 'bg-emerald-500', link: '/planned-income' },
+  loan: { label: 'Loan payment', dot: 'bg-indigo-500', link: '/loans' },
+  bill: { label: 'Bill', dot: 'bg-amber-500', link: '/recurring-expenses' },
+  subscription: { label: 'Subscription', dot: 'bg-violet-500', link: '/subscriptions' },
+};
+const CAT_COLORS = ['bg-rose-400', 'bg-amber-400', 'bg-violet-400', 'bg-sky-400', 'bg-lime-500', 'bg-slate-400'];
 
 @Component({
   selector: 'app-dashboard',
@@ -98,990 +86,754 @@ type CashflowChartOptions = {
   imports: [CommonModule, RouterLink, NgApexchartsModule],
   template: `
     <div class="space-y-6">
-      <!-- HERO -->
-      <header class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+      <!-- HEADER -->
+      <header class="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <div class="text-3xl font-semibold tracking-tight text-slate-900">
-            {{ greeting() }}<ng-container *ngIf="firstName()">, {{ firstName() }}</ng-container>
-          </div>
-          <div class="mt-1 text-sm text-slate-500">
-            {{ todayLabel() }} <span class="text-slate-300">·</span> Snapshot for {{ monthLabel() }}
-          </div>
+          <div class="text-2xl font-semibold tracking-tight text-slate-900">{{ greeting() }}{{ firstName() ? ', ' + firstName() : '' }}</div>
+          <div class="mt-1 text-sm text-slate-600">{{ todayLabel() }} · where your money stands and what's coming next.</div>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <a
-            *ngIf="totalActions() > 0"
-            routerLink="/notifications"
-            class="inline-flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-rose-700 transition hover:bg-rose-100"
-          >
-            <span class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1.5 text-[10px] font-bold text-white">
-              {{ totalActions() }}
-            </span>
-            Pending actions
-          </a>
-          <a
-            routerLink="/payments"
-            class="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-700 transition hover:bg-slate-50"
-          >
-            + Record payment
-          </a>
-          <a
-            routerLink="/transactions"
-            class="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-white transition hover:bg-slate-800"
-          >
-            + New transaction
-          </a>
+        <div class="flex flex-wrap gap-2">
+          <a routerLink="/planner" class="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-700 hover:bg-slate-50">Plan fortnight</a>
+          <a routerLink="/transactions" class="rounded-lg bg-slate-900 px-3 py-2.5 text-xs font-semibold uppercase tracking-wide text-white hover:bg-slate-800">+ Transaction</a>
         </div>
       </header>
 
-      <!-- KPI CARDS -->
-      <section class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <!-- Cash on hand -->
-        <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div class="flex items-center justify-between">
-            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Cash on hand</div>
-            <span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
-              {{ cashAccountCount() }} {{ cashAccountCount() === 1 ? 'account' : 'accounts' }}
-            </span>
-          </div>
-          <div class="mt-3 flex items-baseline gap-2">
-            <div class="text-2xl font-semibold text-slate-900">
-              {{ formatMoney(totalCashUsdEquivalent(), 'USD') }}
-            </div>
-            <div class="text-xs text-slate-400">equivalent</div>
-          </div>
-          <div class="mt-3 grid grid-cols-2 gap-2 text-xs">
-            <div class="rounded-md bg-slate-50 px-2 py-1.5">
-              <div class="text-[10px] uppercase tracking-wide text-slate-500">USD</div>
-              <div class="font-semibold text-slate-900">{{ formatNumber(balanceUsd()) }}</div>
-            </div>
-            <div class="rounded-md bg-slate-50 px-2 py-1.5">
-              <div class="text-[10px] uppercase tracking-wide text-slate-500">NIO</div>
-              <div class="font-semibold text-slate-900">{{ formatNumber(balanceNio()) }}</div>
-            </div>
-          </div>
-          <a *ngIf="hasSavings()" routerLink="/savings" class="mt-2 block truncate text-[11px] text-slate-500 hover:text-slate-900">
-            Set aside in savings: <span class="font-semibold text-slate-700">{{ savingsLabel() }}</span> · not counted here
-          </a>
-        </article>
+      <!-- COMMAND CENTER -->
+      <section class="relative overflow-hidden rounded-2xl bg-slate-950 p-5 text-white shadow-lg sm:p-6">
+        <div class="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-emerald-500/20 blur-3xl"></div>
+        <div class="pointer-events-none absolute -bottom-28 left-1/4 h-64 w-64 rounded-full bg-indigo-500/20 blur-3xl"></div>
+        <div class="pointer-events-none absolute inset-0 opacity-[0.07] [background-image:linear-gradient(rgba(255,255,255,.6)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.6)_1px,transparent_1px)] [background-size:28px_28px]"></div>
 
-        <!-- This month income -->
-        <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div class="flex items-center justify-between">
-            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Income this month</div>
-            <span
-              [ngClass]="incomeMoMChange() >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'"
-              class="rounded-full px-2 py-0.5 text-[10px] font-medium"
-            >
-              {{ incomeMoMChange() >= 0 ? '+' : '' }}{{ incomeMoMChange().toFixed(0) }}% MoM
-            </span>
-          </div>
-          <div class="mt-3 text-2xl font-semibold text-slate-900">
-            {{ formatMoney(paidThisMonthUsdEq(), 'USD') }}
-          </div>
-          <div class="mt-3 space-y-1.5 text-xs">
-            <div class="flex items-center justify-between text-slate-600">
-              <span>USD received</span>
-              <span class="font-semibold text-slate-900">{{ formatNumber(overview?.totalPaidThisMonthUsd || 0) }}</span>
-            </div>
-            <div class="flex items-center justify-between text-slate-600">
-              <span>NIO received</span>
-              <span class="font-semibold text-slate-900">{{ formatNumber(overview?.totalPaidThisMonthNio || 0) }}</span>
-            </div>
-          </div>
-        </article>
-
-        <!-- Outstanding receivables -->
-        <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div class="flex items-center justify-between">
-            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Outstanding</div>
-            <span
-              *ngIf="overview?.overdueCount"
-              class="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-medium text-rose-700"
-            >
-              {{ overview?.overdueCount }} overdue
-            </span>
-          </div>
-          <div class="mt-3 text-2xl font-semibold text-slate-900">
-            {{ formatMoney(totalOutstandingUsdEq(), 'USD') }}
-          </div>
-          <div class="mt-3 space-y-1.5 text-xs">
-            <div class="flex items-center justify-between text-slate-600">
-              <span>USD pending</span>
-              <span class="font-semibold text-slate-900">{{ formatNumber(overview?.totalReceivableUsd || 0) }}</span>
-            </div>
-            <div class="flex items-center justify-between text-slate-600">
-              <span>NIO pending</span>
-              <span class="font-semibold text-slate-900">{{ formatNumber(overview?.totalReceivableNio || 0) }}</span>
-            </div>
-            <div class="flex items-center justify-between border-t border-slate-100 pt-1.5 text-slate-600">
-              <span>Due in 30 days</span>
-              <span class="font-semibold text-slate-900">{{ overview?.dueNext30Days || 0 }} contracts</span>
-            </div>
-          </div>
-        </article>
-
-        <!-- Active operations -->
-        <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div class="flex items-center justify-between">
-            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Pipeline</div>
-            <a routerLink="/estimates" class="text-[10px] font-medium uppercase tracking-wide text-slate-500 hover:text-slate-900">
-              View →
-            </a>
-          </div>
-          <div class="mt-3 text-2xl font-semibold text-slate-900">
-            {{ pendingEstimatesCount }}
-            <span class="text-xs font-normal text-slate-500">estimates open</span>
-          </div>
-          <div class="mt-3 space-y-1.5 text-xs">
-            <div class="flex items-center justify-between text-slate-600">
-              <span>Active contracts</span>
-              <span class="font-semibold text-slate-900">{{ activeContractsCount }}</span>
-            </div>
-            <div class="flex items-center justify-between text-slate-600">
-              <span>Planned vs confirmed</span>
-              <span class="font-semibold text-slate-900">{{ plannedConfirmationRate() }}%</span>
-            </div>
-            <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-              <div
-                class="h-full bg-slate-900 transition-all"
-                [style.width.%]="plannedConfirmationRate()"
-              ></div>
-            </div>
-          </div>
-        </article>
-      </section>
-
-      <!-- ACTION CENTER -->
-      <section class="grid gap-4 lg:grid-cols-5">
-        <!-- Pending actions -->
-        <div class="rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-3">
-          <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-            <div>
-              <div class="text-sm font-semibold text-slate-900">Pending actions</div>
-              <div class="text-xs text-slate-500">Items waiting on you this month</div>
-            </div>
-            <span
-              *ngIf="totalActions() > 0"
-              class="rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700"
-            >
-              {{ totalActions() }} total
-            </span>
-            <span
-              *ngIf="totalActions() === 0"
-              class="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700"
-            >
-              All clear
-            </span>
-          </div>
-
-          <div *ngIf="actionGroups().length > 0" class="divide-y divide-slate-100">
-            <a
-              *ngFor="let group of actionGroups()"
-              [routerLink]="group.link"
-              class="flex items-center justify-between px-5 py-3 transition hover:bg-slate-50"
-            >
-              <div class="flex items-center gap-3">
-                <span
-                  class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-xs font-bold"
-                  [ngClass]="{
-                    'bg-rose-50 text-rose-700': group.tone === 'danger',
-                    'bg-amber-50 text-amber-700': group.tone === 'warning',
-                    'bg-sky-50 text-sky-700': group.tone === 'info'
-                  }"
-                >
-                  {{ group.count }}
-                </span>
-                <div>
-                  <div class="text-sm font-medium text-slate-900">{{ group.label }}</div>
-                  <div *ngIf="group.amountUsd > 0" class="text-xs text-slate-500">
-                    ≈ {{ formatMoney(group.amountUsd, 'USD') }} at risk
-                  </div>
-                </div>
-              </div>
-              <span class="text-slate-300">→</span>
-            </a>
-          </div>
-
-          <div *ngIf="actionGroups().length === 0" class="px-5 py-10 text-center text-sm text-slate-500">
-            <div class="mx-auto mb-2 inline-flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-              ✓
-            </div>
-            <div class="font-medium text-slate-700">Inbox zero</div>
-            <div class="text-xs">No occurrences or alerts to handle this month.</div>
-          </div>
-
-          <!-- Upcoming this week -->
-          <div *ngIf="upcomingThisWeek().length > 0" class="border-t border-slate-100 px-5 py-4">
-            <div class="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Coming up this week</div>
-            <div class="space-y-2">
-              <div
-                *ngFor="let item of upcomingThisWeek()"
-                class="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs"
-              >
-                <div class="flex items-center gap-2">
-                  <span
-                    class="h-1.5 w-1.5 rounded-full"
-                    [ngClass]="item.flow === 'in' ? 'bg-emerald-500' : 'bg-rose-500'"
-                  ></span>
-                  <span class="font-medium text-slate-900">{{ item.name }}</span>
-                  <span class="text-slate-500">· {{ formatShortDate(item.date) }}</span>
-                </div>
-                <span class="font-semibold" [ngClass]="item.flow === 'in' ? 'text-emerald-700' : 'text-slate-900'">
-                  {{ item.flow === 'in' ? '+' : '−' }} {{ formatMoney(item.amount, item.currency) }}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Receivables to chase -->
-        <div class="rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-2">
-          <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-            <div>
-              <div class="text-sm font-semibold text-slate-900">Receivables</div>
-              <div class="text-xs text-slate-500">Contracts to follow up</div>
-            </div>
-            <a routerLink="/contracts" class="text-[10px] font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-900">
-              All →
-            </a>
-          </div>
-
-          <!-- Overdue -->
-          <div class="px-5 py-3">
-            <div class="mb-2 flex items-center justify-between">
-              <span class="text-[11px] font-semibold uppercase tracking-wider text-rose-700">Overdue</span>
-              <span class="text-[11px] font-semibold text-slate-900">{{ overdueContracts.length }}</span>
-            </div>
-            <div *ngIf="overdueContracts.length === 0" class="rounded-md bg-emerald-50/60 px-3 py-2 text-xs text-emerald-700">
-              No overdue contracts.
-            </div>
-            <div *ngIf="overdueContracts.length > 0" class="space-y-1.5">
-              <a
-                *ngFor="let c of overdueContracts.slice(0, 4)"
-                routerLink="/contracts"
-                class="flex items-center justify-between rounded-md px-2 py-1.5 text-xs transition hover:bg-slate-50"
-              >
-                <div class="min-w-0">
-                  <div class="truncate font-medium text-slate-900">{{ getClientName(c) }}</div>
-                  <div class="truncate text-[11px] text-slate-500">
-                    {{ getServiceName(c) }} · {{ daysAgo(c.endDate) }}d overdue
-                  </div>
-                </div>
-                <div class="ml-2 text-right">
-                  <div class="font-semibold text-rose-700">{{ formatMoney(c.balance || 0, c.currency) }}</div>
-                </div>
-              </a>
-            </div>
-          </div>
-
-          <!-- Due soon -->
-          <div class="border-t border-slate-100 px-5 py-3">
-            <div class="mb-2 flex items-center justify-between">
-              <span class="text-[11px] font-semibold uppercase tracking-wider text-amber-700">Due in 30 days</span>
-              <span class="text-[11px] font-semibold text-slate-900">{{ dueSoonContracts.length }}</span>
-            </div>
-            <div *ngIf="dueSoonContracts.length === 0" class="rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-500">
-              Nothing due this month.
-            </div>
-            <div *ngIf="dueSoonContracts.length > 0" class="space-y-1.5">
-              <a
-                *ngFor="let c of dueSoonContracts.slice(0, 4)"
-                routerLink="/contracts"
-                class="flex items-center justify-between rounded-md px-2 py-1.5 text-xs transition hover:bg-slate-50"
-              >
-                <div class="min-w-0">
-                  <div class="truncate font-medium text-slate-900">{{ getClientName(c) }}</div>
-                  <div class="truncate text-[11px] text-slate-500">
-                    {{ getServiceName(c) }} · in {{ daysUntil(c.endDate) }}d
-                  </div>
-                </div>
-                <div class="ml-2 text-right">
-                  <div class="font-semibold text-slate-900">{{ formatMoney(c.balance || 0, c.currency) }}</div>
-                </div>
-              </a>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- CASHFLOW CHART -->
-      <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div class="flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
+        <div class="relative grid gap-5 lg:grid-cols-2">
           <div>
-            <div class="text-sm font-semibold text-slate-900">Cashflow — last 6 months</div>
-            <div class="text-xs text-slate-500">Income received vs outstanding receivables (USD-equivalent)</div>
+            <div class="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.25em] text-emerald-100">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+              Cash available now
+            </div>
+            <div class="mt-2 text-3xl font-semibold tabular-nums tracking-tight sm:text-4xl">≈ {{ money(usd(cash()), 'USD') }}</div>
+            <div class="mt-1 text-sm text-slate-300">
+              {{ multi(cash()) }} · in {{ cashAccounts().length }} cash account{{ cashAccounts().length === 1 ? '' : 's' }}
+              <span *ngIf="hasAny(savings())" class="text-slate-400">· savings {{ multi(savings()) }} set apart</span>
+            </div>
+            <div class="mt-1 text-xs text-slate-400">US$1 = C$ {{ fxRate | number: '1.2-4' }}</div>
+          </div>
+
+          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-4">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-300">Forecast at end of {{ monthName() }}</div>
+                <div class="mt-1 text-2xl font-semibold tabular-nums" [ngClass]="usd(forecast().end) < 0 ? 'text-rose-300' : 'text-white'">≈ {{ money(usd(forecast().end), 'USD') }}</div>
+              </div>
+              <span
+                class="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                [ngClass]="usd(forecast().end) < 0 ? 'bg-rose-500/20 text-rose-200' : usd(forecast().end) < usd(cash()) ? 'bg-amber-400/15 text-amber-200' : 'bg-emerald-400/15 text-emerald-200'"
+              >
+                {{ usd(forecast().end) < 0 ? 'Short' : usd(forecast().end) < usd(cash()) ? 'Spending more than earning' : 'On track' }}
+              </span>
+            </div>
+            <dl class="mt-3 space-y-1.5 text-sm">
+              <div class="flex justify-between gap-3"><dt class="text-slate-300">Cash now</dt><dd class="tabular-nums">{{ money(usd(cash()), 'USD') }}</dd></div>
+              <div class="flex justify-between gap-3"><dt class="text-slate-300">Income still to come</dt><dd class="tabular-nums text-emerald-300">+{{ money(usd(forecast().inflow), 'USD') }}</dd></div>
+              <div class="flex justify-between gap-3"><dt class="text-slate-300">Loan payments to make</dt><dd class="tabular-nums text-rose-200">−{{ money(usd(forecast().loans), 'USD') }}</dd></div>
+              <div class="flex justify-between gap-3"><dt class="text-slate-300">Bills & subscriptions to pay</dt><dd class="tabular-nums text-rose-200">−{{ money(usd(forecast().bills), 'USD') }}</dd></div>
+            </dl>
+            <div class="mt-2 text-xs text-slate-400">Only what's scheduled in Helm; day-to-day spending isn't included.</div>
           </div>
         </div>
 
-        <div *ngIf="trends.length === 0" class="mt-6 py-10 text-center text-sm text-slate-500">
-          Loading cashflow data…
-        </div>
-
-        <div *ngIf="trends.length > 0 && cashflowChart" class="mt-4">
-          <apx-chart
-            [series]="cashflowChart.series"
-            [chart]="cashflowChart.chart"
-            [xaxis]="cashflowChart.xaxis"
-            [yaxis]="cashflowChart.yaxis"
-            [plotOptions]="cashflowChart.plotOptions"
-            [dataLabels]="cashflowChart.dataLabels"
-            [stroke]="cashflowChart.stroke"
-            [fill]="cashflowChart.fill"
-            [legend]="cashflowChart.legend"
-            [markers]="cashflowChart.markers"
-            [tooltip]="cashflowChart.tooltip"
-            [grid]="cashflowChart.grid"
-            [annotations]="cashflowChart.annotations"
-            [colors]="cashflowChart.colors"
-          ></apx-chart>
-
-          <div class="mt-3 grid grid-cols-2 gap-4 border-t border-slate-100 pt-3 text-xs md:grid-cols-4">
-            <div>
-              <div class="text-slate-500">6-mo received</div>
-              <div class="font-semibold text-slate-900">{{ formatMoney(totalReceived6m(), 'USD') }}</div>
-            </div>
-            <div>
-              <div class="text-slate-500">Avg / month</div>
-              <div class="font-semibold text-slate-900">{{ formatMoney(avgIncome(), 'USD') }}</div>
-            </div>
-            <div>
-              <div class="text-slate-500">Best month</div>
-              <div class="font-semibold text-slate-900">{{ bestMonth() }}</div>
-            </div>
-            <div>
-              <div class="text-slate-500">Outstanding now</div>
-              <div class="font-semibold text-slate-900">{{ formatMoney(totalOutstandingUsdEq(), 'USD') }}</div>
-            </div>
+        <div class="relative mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <a routerLink="/planned-income" class="rounded-xl border border-white/10 bg-white/[0.04] p-3 hover:bg-white/[0.08]">
+            <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-300">Planned income · {{ monthShort() }}</div>
+            <div class="mt-1 text-lg font-semibold tabular-nums text-emerald-300">{{ money(usd(month().income.done), 'USD') }}</div>
+            <div class="text-xs text-slate-300">received of ≈ {{ money(usd(month().income.total), 'USD', 0) }}</div>
+            <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-white/15"><div class="h-full rounded-full bg-emerald-400" [style.width.%]="pct(month().income)"></div></div>
+          </a>
+          <a routerLink="/loans" class="rounded-xl border border-white/10 bg-white/[0.04] p-3 hover:bg-white/[0.08]">
+            <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-300">Loans & bills · {{ monthShort() }}</div>
+            <div class="mt-1 text-lg font-semibold tabular-nums">{{ money(usd(month().out.done), 'USD') }}</div>
+            <div class="text-xs text-slate-300">paid of ≈ {{ money(usd(month().out.total), 'USD', 0) }}</div>
+            <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-white/15"><div class="h-full rounded-full bg-sky-300" [style.width.%]="pct(month().out)"></div></div>
+          </a>
+          <a routerLink="/loans" class="rounded-xl border border-white/10 bg-white/[0.04] p-3 hover:bg-white/[0.08]">
+            <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-300">Total debt</div>
+            <div class="mt-1 text-lg font-semibold tabular-nums text-rose-200">≈ {{ money(usd(debt()), 'USD') }}</div>
+            <div class="text-xs text-slate-300">{{ multi(debt()) }}</div>
+          </a>
+          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-3">
+            <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-300">Cash covers</div>
+            <div class="mt-1 text-lg font-semibold tabular-nums">{{ runway() === null ? '—' : (runway()! | number: '1.1-1') + ' months' }}</div>
+            <div class="text-xs text-slate-300">{{ avgSpend() > 0 ? 'at ≈ ' + money(avgSpend(), 'USD', 0) + '/mo spent' : 'not enough history' }}</div>
           </div>
         </div>
       </section>
 
-      <!-- INSIGHTS -->
-      <section class="grid gap-4 lg:grid-cols-3">
-        <!-- Accounts -->
-        <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div class="flex items-center justify-between">
+      <div class="grid gap-6 lg:grid-cols-3">
+        <!-- NEXT 14 DAYS -->
+        <section class="rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-2">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
             <div>
-              <div class="text-sm font-semibold text-slate-900">Accounts</div>
-              <div class="text-xs text-slate-500">Balance per account</div>
+              <div class="text-sm font-semibold text-slate-900">Next 14 days</div>
+              <div class="text-xs text-slate-600">What's scheduled and the cash you'd have after each one.</div>
             </div>
-            <a routerLink="/accounts" class="text-[10px] font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-900">All →</a>
+            <div *ngIf="timeline().low as low" class="rounded-lg px-2.5 py-1.5 text-xs font-semibold" [ngClass]="low.value < 0 ? 'bg-rose-50 text-rose-700' : 'bg-slate-50 text-slate-700'">
+              Lowest point ≈ {{ money(low.value, 'USD') }} on {{ shortDate(low.date) }}
+            </div>
           </div>
-          <div *ngIf="accounts.length === 0" class="mt-4 text-xs text-slate-500">No accounts yet.</div>
-          <ul *ngIf="accounts.length > 0" class="mt-3 space-y-2">
-            <li
-              *ngFor="let a of sortedAccounts()"
-              class="flex items-center justify-between rounded-md px-2 py-2 text-sm transition hover:bg-slate-50"
-            >
-              <div class="flex items-center gap-2.5">
-                <span
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-md text-[10px] font-bold uppercase"
-                  [ngClass]="accountBadgeClass(a.type)"
-                >{{ accountInitial(a.type) }}</span>
-                <div class="min-w-0">
-                  <div class="truncate font-medium text-slate-900">{{ a.name }}</div>
-                  <div class="truncate text-[11px] text-slate-500">
-                    {{ a.bankName || a.type }} · {{ a.currency }}
-                  </div>
+          <ul class="divide-y divide-slate-50">
+            <li *ngFor="let t of timeline().items; let i = index; trackBy: trackFlow" class="flex items-center gap-3 px-4 py-2.5 sm:px-5" [ngClass]="{ 'bg-rose-50/60': t.late, 'border-t-0': !t.first }">
+              <div class="w-12 shrink-0 text-center leading-tight">
+                <ng-container *ngIf="t.first">
+                  <div class="text-[10px] font-semibold uppercase" [ngClass]="t.late ? 'text-rose-600' : 'text-slate-500'">{{ t.late ? 'late' : weekday(t.flow.date) }}</div>
+                  <div class="text-sm font-bold" [ngClass]="t.late ? 'text-rose-700' : 'text-slate-900'">{{ shortDate(t.flow.date) }}</div>
+                </ng-container>
+              </div>
+              <span class="h-2 w-2 shrink-0 rounded-full" [ngClass]="meta(t.flow.kind).dot"></span>
+              <a [routerLink]="t.flow.link" class="min-w-0 flex-1 hover:underline">
+                <div class="break-words text-sm font-medium text-slate-900">{{ t.flow.name }}</div>
+                <div class="text-xs text-slate-500">{{ meta(t.flow.kind).label }}{{ t.late ? ' · ' + t.daysLate + ' day' + (t.daysLate === 1 ? '' : 's') + ' late' : '' }}</div>
+              </a>
+              <div class="shrink-0 text-right">
+                <div class="whitespace-nowrap text-sm font-semibold tabular-nums" [ngClass]="t.flow.kind === 'income' ? 'text-emerald-700' : 'text-slate-900'">
+                  {{ t.flow.kind === 'income' ? '+' : '−' }}{{ money(t.flow.amount, t.flow.currency) }}
                 </div>
-              </div>
-              <div class="text-right font-semibold text-slate-900">
-                {{ formatNumber(a.currentBalance ?? a.initialBalance) }}
+                <div class="whitespace-nowrap text-xs tabular-nums" [ngClass]="t.after < 0 ? 'font-semibold text-rose-600' : 'text-slate-600'" title="Cash after this one">cash ≈ {{ money(t.after, 'USD', 0) }}</div>
               </div>
             </li>
           </ul>
-        </div>
+          <div *ngIf="timeline().items.length === 0" class="px-5 py-10 text-center text-sm text-slate-500">Nothing scheduled in the next 14 days.</div>
+        </section>
 
-        <!-- Top clients this month -->
-        <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div class="space-y-6">
+          <!-- NEEDS ATTENTION -->
+          <section class="rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div class="border-b border-slate-100 px-5 py-4">
+              <div class="text-sm font-semibold text-slate-900">Needs attention</div>
+            </div>
+            <ul class="divide-y divide-slate-100">
+              <li *ngFor="let a of attention()">
+                <a [routerLink]="a.link" class="flex items-start gap-3 px-5 py-3 hover:bg-slate-50">
+                  <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full" [ngClass]="a.tone === 'danger' ? 'bg-rose-500' : a.tone === 'warning' ? 'bg-amber-500' : 'bg-sky-500'"></span>
+                  <span class="min-w-0 flex-1">
+                    <span class="block text-sm font-medium text-slate-900">{{ a.label }}</span>
+                    <span class="block text-xs text-slate-600">{{ a.detail }}</span>
+                  </span>
+                  <span class="text-slate-400">›</span>
+                </a>
+              </li>
+            </ul>
+            <div *ngIf="attention().length === 0" class="px-5 py-6 text-sm text-emerald-700">✓ All clear. Nothing late or flagged.</div>
+          </section>
+
+          <!-- ACCOUNTS -->
+          <section class="rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+              <div class="text-sm font-semibold text-slate-900">Accounts</div>
+              <a routerLink="/accounts" class="text-xs font-semibold text-slate-600 hover:text-slate-900">All ›</a>
+            </div>
+            <ul class="divide-y divide-slate-100">
+              <li *ngFor="let a of fundedAccounts()" class="flex items-center justify-between gap-3 px-5 py-2.5 text-sm">
+                <span class="min-w-0 break-words text-slate-700">{{ a.name }}<span *ngIf="a.type === 'savings'" class="ml-1 text-xs text-slate-500">(savings)</span></span>
+                <span class="shrink-0 font-semibold tabular-nums text-slate-900">{{ money(a.currentBalance ?? 0, a.currency) }}</span>
+              </li>
+            </ul>
+            <div *ngIf="emptyAccounts() > 0" class="border-t border-slate-100 px-5 py-2.5 text-xs text-slate-500">
+              + {{ emptyAccounts() }} account{{ emptyAccounts() === 1 ? '' : 's' }} at zero
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <div class="grid items-start gap-6 lg:grid-cols-3">
+        <!-- INCOME VS SPENDING -->
+        <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div class="text-sm font-semibold text-slate-900">Income vs spending · last 6 months</div>
+              <div class="text-xs text-slate-600">Recorded transactions, ≈ US$. Transfers and corrections left out.</div>
+            </div>
+            <div class="text-right text-xs text-slate-600">
+              6-month net
+              <div class="text-base font-semibold tabular-nums" [ngClass]="history().net < 0 ? 'text-rose-700' : 'text-emerald-700'">{{ history().net < 0 ? '−' : '+' }}{{ money(Math.abs(history().net), 'USD') }}</div>
+            </div>
+          </div>
+          <apx-chart
+            *ngIf="chart"
+            [series]="chart.series"
+            [chart]="chart.chart"
+            [xaxis]="chart.xaxis"
+            [yaxis]="chart.yaxis"
+            [plotOptions]="chart.plotOptions"
+            [dataLabels]="chart.dataLabels"
+            [legend]="chart.legend"
+            [tooltip]="chart.tooltip"
+            [grid]="chart.grid"
+            [colors]="chart.colors"
+          ></apx-chart>
+        </section>
+
+        <!-- SPENDING BY CATEGORY -->
+        <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div class="flex items-center justify-between">
             <div>
-              <div class="text-sm font-semibold text-slate-900">Top clients</div>
-              <div class="text-xs text-slate-500">Revenue this month</div>
+              <div class="text-sm font-semibold text-slate-900">Spending in {{ monthShort() }}</div>
+              <div class="text-xs text-slate-600">By category, ≈ US$</div>
             </div>
-            <a routerLink="/reports" class="text-[10px] font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-900">All →</a>
+            <a routerLink="/budgets" class="text-xs font-semibold text-slate-600 hover:text-slate-900">Budgets ›</a>
           </div>
-          <div *ngIf="topClients.length === 0" class="mt-4 text-xs text-slate-500">No revenue recorded this month.</div>
-          <ul *ngIf="topClients.length > 0" class="mt-3 space-y-2.5">
-            <li *ngFor="let c of topClients; let i = index" class="space-y-1">
-              <div class="flex items-center justify-between text-sm">
-                <span class="truncate font-medium text-slate-900">
-                  {{ i + 1 }}. {{ c.clientName || 'Unknown' }}
-                </span>
-                <span class="ml-2 font-semibold text-slate-900">{{ formatMoney(c.total, c.currency) }}</span>
+          <div class="mt-3 text-2xl font-semibold tabular-nums text-slate-900">{{ money(categories().total, 'USD') }}</div>
+          <ul class="mt-3 space-y-3">
+            <li *ngFor="let c of categories().items">
+              <div class="flex items-center justify-between gap-2 text-sm">
+                <span class="flex min-w-0 items-center gap-2 text-slate-700"><span class="h-2 w-2 shrink-0 rounded-full" [ngClass]="c.color"></span><span class="break-words">{{ c.name }}</span></span>
+                <span class="shrink-0 tabular-nums text-slate-900">{{ money(c.usd, 'USD') }} <span class="text-xs text-slate-500">{{ c.pct | number: '1.0-0' }}%</span></span>
               </div>
-              <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-                <div class="h-full bg-indigo-500 transition-all" [style.width.%]="clientBarWidth(c.total)"></div>
+              <div class="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-100"><div class="h-full rounded-full" [ngClass]="c.color" [style.width.%]="c.pct"></div></div>
+              <div *ngIf="c.budget" class="mt-0.5 text-xs" [ngClass]="c.budget.usage >= 100 ? 'font-semibold text-rose-700' : 'text-slate-500'">
+                {{ c.budget.usage | number: '1.0-0' }}% of the {{ money(c.budget.amount, c.budget.currency) }} budget
               </div>
             </li>
           </ul>
-        </div>
+          <div *ngIf="categories().items.length === 0" class="mt-3 text-sm text-slate-500">No spending recorded yet this month.</div>
+        </section>
+      </div>
 
-        <!-- Budget utilization -->
-        <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div class="flex items-center justify-between">
-            <div>
-              <div class="text-sm font-semibold text-slate-900">Spending by category</div>
-              <div class="text-xs text-slate-500">Budget utilization this month</div>
-            </div>
-            <a routerLink="/budgets" class="text-[10px] font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-900">Budgets →</a>
-          </div>
-          <div *ngIf="budgetRows().length === 0" class="mt-4 text-xs text-slate-500">No expenses recorded yet.</div>
-          <ul *ngIf="budgetRows().length > 0" class="mt-3 space-y-3">
-            <li *ngFor="let r of budgetRows()" class="space-y-1">
-              <div class="flex items-center justify-between text-sm">
-                <span class="truncate font-medium text-slate-900">{{ r.categoryName }}</span>
-                <span class="ml-2 text-xs text-slate-600">
-                  <span class="font-semibold" [ngClass]="usageTextClass(r.usage)">{{ formatMoney(r.spent, r.currency) }}</span>
-                  <span *ngIf="r.budget > 0" class="text-slate-400"> / {{ formatNumber(r.budget) }}</span>
-                </span>
-              </div>
-              <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-                <div
-                  class="h-full transition-all"
-                  [ngClass]="usageBarClass(r.usage)"
-                  [style.width.%]="Math.min(100, r.usage * 100)"
-                ></div>
-              </div>
-              <div *ngIf="r.budget > 0" class="text-[11px] text-slate-500">
-                {{ (r.usage * 100).toFixed(0) }}% of budget used
-              </div>
-            </li>
-          </ul>
-        </div>
+      <!-- BUSINESS -->
+      <section *ngIf="showBusiness()" class="flex flex-wrap items-center gap-x-8 gap-y-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
+        <div class="w-full text-sm font-semibold text-slate-900 sm:w-auto">Business</div>
+        <a routerLink="/contracts" class="text-sm text-slate-600 hover:text-slate-900"><span class="font-semibold text-slate-900">{{ activeContracts }}</span> active contract{{ activeContracts === 1 ? '' : 's' }}</a>
+        <a routerLink="/payments" class="text-sm text-slate-600 hover:text-slate-900">
+          <span class="font-semibold text-slate-900">{{ money(receivableUsd(), 'USD') }}</span> to collect
+          <span *ngIf="(overview?.overdueCount ?? 0) > 0" class="font-semibold text-rose-700">· {{ overview?.overdueCount }} overdue</span>
+        </a>
+        <a routerLink="/estimates" class="text-sm text-slate-600 hover:text-slate-900"><span class="font-semibold text-slate-900">{{ openEstimates }}</span> open estimate{{ openEstimates === 1 ? '' : 's' }}</a>
       </section>
     </div>
   `,
 })
 export class DashboardComponent implements OnInit {
   readonly Math = Math;
-
   overview: DashboardOverview | null = null;
-  financeOverview: FinanceOverview | null = null;
-  plannedSummary: PlannedIncomeSummary | null = null;
-  plannedAlerts: PlannedIncomeAlerts | null = null;
-  recurringAlerts: RecurringExpenseAlerts | null = null;
-  loanAlerts: LoanAlerts | null = null;
-  subscriptionAlerts: SubscriptionAlerts | null = null;
-  budgetAlerts: BudgetAlertItem[] = [];
-
   accounts: AccountItem[] = [];
-  trends: TrendItem[] = [];
-  topClients: FinanceByClientItem[] = [];
-  topCategories: FinanceByCategoryItem[] = [];
+  loans: LoanItem[] = [];
+  flows: Flow[] = [];
+  /** Loan instalments from the 3 previous months still not marked paid (kept out of the forecast). */
+  earlierLoans: Flow[] = [];
+  transactions: TransactionItem[] = [];
+  budgetAlerts: BudgetAlertItem[] = [];
+  activeContracts = 0;
+  openEstimates = 0;
+  chart: ChartOptions | null = null;
 
-  overdueContracts: ContractItem[] = [];
-  dueSoonContracts: ContractItem[] = [];
-  activeContractsCount = 0;
-  pendingEstimatesCount = 0;
-
-  private recurringOccurrences: RecurringExpenseOccurrence[] = [];
-  private plannedOccurrences: PlannedIncomeOccurrence[] = [];
-
-  /** Global rate from Settings (via the overview); env value until it loads. */
-  private get fxRate(): number {
-    return this.overview?.fxRate || environment.fxRateUsdToNio || 36;
-  }
+  private viewCache = new Map<string, { deps: unknown[]; value: unknown }>();
 
   constructor(
     private readonly authService: AuthService,
     private readonly reportsApi: ReportsApiService,
-    private readonly contractsApi: ContractsApiService,
-    private readonly financeApi: FinanceApiService,
     private readonly accountsApi: AccountsApiService,
+    private readonly loansApi: LoansApiService,
     private readonly plannedIncomesApi: PlannedIncomesApiService,
     private readonly recurringExpensesApi: RecurringExpensesApiService,
+    private readonly subscriptionsApi: SubscriptionsApiService,
+    private readonly transactionsApi: TransactionsApiService,
     private readonly notificationsApi: NotificationsApiService,
+    private readonly contractsApi: ContractsApiService,
     private readonly estimatesApi: EstimatesApiService,
   ) {}
 
+  get fxRate(): number {
+    return this.overview?.fxRate || environment.fxRateUsdToNio || 36;
+  }
+
   ngOnInit() {
-    this.loadAll();
-  }
-
-  private loadAll() {
-    const month = this.currentMonthIso();
-    const today = new Date();
-    const in30 = new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000);
-
-    this.reportsApi.dashboardOverview().subscribe({ next: (d) => (this.overview = d) });
-    this.financeApi.overview().subscribe({ next: (d) => (this.financeOverview = d) });
-    this.accountsApi.list({ isActive: true, includeBalance: true }).subscribe({
-      next: (items) => (this.accounts = items),
-    });
-    this.plannedIncomesApi.summary(month).subscribe({ next: (d) => (this.plannedSummary = d) });
-    this.plannedIncomesApi.occurrences(month).subscribe({
-      next: (items) => (this.plannedOccurrences = items),
-    });
-    this.recurringExpensesApi.occurrences(month).subscribe({
-      next: (items) => (this.recurringOccurrences = items),
-    });
-    this.notificationsApi.getNotifications(month).subscribe({
-      next: (data) => {
-        this.plannedAlerts = data.plannedIncome;
-        this.recurringAlerts = data.recurringExpense;
-        this.loanAlerts = data.loans;
-        this.subscriptionAlerts = data.subscriptions;
-        this.budgetAlerts = data.budget?.items ?? [];
+    const month = this.today().slice(0, 7);
+    const next = this.addMonths(month, 1);
+    this.reportsApi.dashboardOverview().subscribe({
+      next: (d) => {
+        this.overview = d;
+        this.buildChart();
       },
     });
-    this.reportsApi.trends(6).subscribe({
+    this.accountsApi.list({ isActive: true, includeBalance: true }).subscribe({ next: (items) => (this.accounts = items) });
+    this.loansApi.list().subscribe({ next: (items) => (this.loans = items) });
+    this.notificationsApi.getNotifications(month).subscribe({ next: (d) => (this.budgetAlerts = d.budget?.items ?? []) });
+
+    const safe = <T>(o: import('rxjs').Observable<T[]>) => o.pipe(catchError(() => of([] as T[])));
+    forkJoin({
+      income: forkJoin([safe(this.plannedIncomesApi.occurrences(month)), safe(this.plannedIncomesApi.occurrences(next))]),
+      loans: forkJoin([safe(this.loansApi.occurrences(month)), safe(this.loansApi.occurrences(next))]),
+      earlier: forkJoin([1, 2, 3].map((d) => safe(this.loansApi.occurrences(this.addMonths(month, -d))))),
+      bills: forkJoin([safe(this.recurringExpensesApi.occurrences(month)), safe(this.recurringExpensesApi.occurrences(next))]),
+      subs: forkJoin([safe(this.subscriptionsApi.occurrences(month)), safe(this.subscriptionsApi.occurrences(next))]),
+    }).subscribe(({ income, loans, bills, subs, earlier }) => {
+      this.earlierLoans = earlier.flat().filter((o) => o.status === 'planned').map((o) => this.fromLoan(o));
+      this.flows = [
+        ...income.flat().map((o) => this.fromIncome(o)),
+        ...loans.flat().map((o) => this.fromLoan(o)),
+        ...bills.flat().map((o) => this.fromBill(o, 'bill')),
+        ...subs.flat().map((o) => this.fromBill(o, 'subscription')),
+      ];
+    });
+
+    const from = `${this.addMonths(month, -5)}-01`;
+    this.transactionsApi.list({ from }).subscribe({
       next: (items) => {
-        this.trends = items;
-        this.buildCashflowChart();
+        this.transactions = items;
+        this.buildChart();
       },
     });
-
-    const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-    const monthEnd = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-    this.financeApi.byCategory({ month: today.getMonth() + 1, year: today.getFullYear() }).subscribe({
-      next: (items) => {
-        this.topCategories = items
-          .filter((i) => i.total > 0)
-          .sort((a, b) => b.total - a.total)
-          .slice(0, 5);
-      },
-    });
-    this.financeApi.byClient({ from: this.toIsoDate(monthStart), to: this.toIsoDate(monthEnd) }).subscribe({
-      next: (items) => {
-        this.topClients = items
-          .filter((i) => i.total > 0)
-          .sort((a, b) => b.total - a.total)
-          .slice(0, 5);
-      },
-    });
-
-    this.contractsApi.list({ status: 'active', limit: 200 }).subscribe({
-      next: (response) => {
-        this.activeContractsCount = response.total;
-        const todayIso = this.toIsoDate(today);
-        const in30Iso = this.toIsoDate(in30);
-        this.overdueContracts = response.items
-          .filter((c) => (c.balance || 0) > 0 && c.endDate && c.endDate < todayIso)
-          .sort((a, b) => (a.endDate || '').localeCompare(b.endDate || ''));
-        this.dueSoonContracts = response.items
-          .filter((c) => (c.balance || 0) > 0 && c.endDate && c.endDate >= todayIso && c.endDate <= in30Iso)
-          .sort((a, b) => (a.endDate || '').localeCompare(b.endDate || ''));
-      },
-    });
-
+    this.contractsApi.list({ status: 'active', limit: 200 }).subscribe({ next: (r) => (this.activeContracts = r.total) });
     this.estimatesApi.list({ limit: 200 }).subscribe({
-      next: (response) => {
-        this.pendingEstimatesCount = response.items.filter(
-          (e) => e.status === 'draft' || e.status === 'sent',
-        ).length;
-      },
+      next: (r) => (this.openEstimates = r.items.filter((e) => e.status === 'draft' || e.status === 'sent').length),
     });
   }
 
-  // ---- header
+  // ------------------------------------------------------------ scheduled flows
+
+  private nameOf(ref: unknown, fallback: string) {
+    return ref && typeof ref === 'object' ? ((ref as { name?: string }).name ?? fallback) : fallback;
+  }
+
+  private accountCurrency(ref: unknown): Cur | undefined {
+    return ref && typeof ref === 'object' ? (ref as { currency?: Cur }).currency : undefined;
+  }
+
+  private fromIncome(o: PlannedIncomeOccurrence): Flow {
+    return {
+      id: 'pi' + o._id,
+      kind: 'income',
+      name: this.nameOf(o.plannedIncomeId, 'Planned income'),
+      date: this.dayKey(o.date),
+      amount: o.amount,
+      currency: o.currency,
+      status: o.status,
+      sourceId: this.idOf(o.plannedIncomeId),
+      done: o.receivedAmount ?? o.amount,
+      link: '/planned-income',
+    };
+  }
+
+  private fromLoan(o: LoanPaymentOccurrence): Flow {
+    // what leaves the account (a C$ loan can be paid from a US$ account)
+    const accCur = o.accountCurrency ?? this.accountCurrency(o.accountId) ?? o.currency;
+    const rate = o.exchangeRate || this.fxRate;
+    const convert = (v: number) => (accCur === o.currency ? v : accCur === 'USD' ? v / rate : v * rate);
+    return {
+      id: 'ln' + o._id,
+      kind: 'loan',
+      name: this.nameOf(o.loanId, 'Loan payment'),
+      date: this.dayKey(o.date),
+      amount: convert(o.amount),
+      currency: accCur,
+      status: o.status,
+      sourceId: this.idOf(o.loanId),
+      done: o.accountAmount ?? convert(o.paidAmount ?? o.amount),
+      link: '/loans',
+    };
+  }
+
+  private fromBill(o: RecurringExpenseOccurrence | SubscriptionOccurrence, kind: 'bill' | 'subscription'): Flow {
+    const ref = 'recurringExpenseId' in o ? o.recurringExpenseId : o.subscriptionId;
+    return {
+      id: (kind === 'bill' ? 're' : 'sb') + o._id,
+      kind,
+      name: this.nameOf(ref, kind === 'bill' ? 'Recurring expense' : 'Subscription'),
+      date: this.dayKey(o.date),
+      amount: o.amount,
+      currency: o.currency,
+      status: o.status,
+      sourceId: this.idOf(ref),
+      done: o.paidAmount ?? o.amount,
+      link: kind === 'bill' ? '/recurring-expenses' : '/subscriptions',
+    };
+  }
+
+  /** Recurring expenses that duplicate a loan's own payments (flagged on the Loans page). */
+  private duplicateIds() {
+    return this.view('dups', [this.loans], () => {
+      const ids = new Set<string>();
+      for (const l of this.loans) for (const d of l.duplicateRecurring ?? []) ids.add(d._id);
+      return ids;
+    });
+  }
+
+  /** Flows that count: no duplicates of loan payments. */
+  private activeFlows() {
+    return this.view('flows', [this.flows, this.loans], () => {
+      const dups = this.duplicateIds();
+      return this.flows.filter((f) => !(f.kind === 'bill' && dups.has(f.sourceId)));
+    });
+  }
+
+  month() {
+    return this.view('month', [this.activeFlows()], () => {
+      const m = this.today().slice(0, 7);
+      const r = { income: { done: zero(), total: zero() }, out: { done: zero(), total: zero() } };
+      for (const f of this.activeFlows()) {
+        if (!f.date.startsWith(m) || f.status === 'omitted') continue;
+        const bucket = f.kind === 'income' ? r.income : r.out;
+        if (f.status === 'confirmed') {
+          bucket.done[f.currency] += f.done;
+          bucket.total[f.currency] += f.done;
+        } else bucket.total[f.currency] += f.amount;
+      }
+      return r;
+    });
+  }
+
+  forecast() {
+    return this.view('forecast', [this.activeFlows(), this.accounts, this.fxRate], () => {
+      const m = this.today().slice(0, 7);
+      const r = { inflow: zero(), loans: zero(), bills: zero(), end: zero() };
+      for (const f of this.activeFlows()) {
+        if (f.status !== 'planned' || f.date.slice(0, 7) > m) continue;
+        const target = f.kind === 'income' ? r.inflow : f.kind === 'loan' ? r.loans : r.bills;
+        target[f.currency] += f.amount;
+      }
+      const cash = this.cash();
+      for (const c of ['USD', 'NIO'] as Cur[]) r.end[c] = cash[c] + r.inflow[c] - r.loans[c] - r.bills[c];
+      return r;
+    });
+  }
+
+  timeline() {
+    return this.view('timeline', [this.activeFlows(), this.accounts, this.fxRate], () => {
+      const today = this.today();
+      const horizon = this.addDays(today, 13);
+      const month = today.slice(0, 7);
+      const picked = this.activeFlows()
+        .filter((f) => f.status === 'planned' && f.date <= horizon && (f.date >= today || f.date.startsWith(month)))
+        .sort((a, b) => a.date.localeCompare(b.date) || Number(a.kind !== 'income') - Number(b.kind !== 'income'));
+      let running = this.usd(this.cash());
+      let low = null as { value: number; date: string } | null;
+      let prev = '';
+      const items = picked.map((flow) => {
+        const v = flow.currency === 'NIO' ? flow.amount / this.fxRate : flow.amount;
+        running += flow.kind === 'income' ? v : -v;
+        if (!low || running < low.value) low = { value: running, date: flow.date < today ? today : flow.date };
+        const daysLate = this.daysBetween(flow.date, today);
+        const late = flow.date < today;
+        const key = late ? 'late' : flow.date;
+        const first = key !== prev;
+        prev = key;
+        return { flow, after: running, late, daysLate, first };
+      });
+      return { items, low };
+    });
+  }
+
+  attention(): Attention[] {
+    return this.view('attention', [this.activeFlows(), this.loans, this.budgetAlerts, this.transactions, this.earlierLoans], () => {
+      const out: Attention[] = [];
+      const today = this.today();
+      const late = this.activeFlows().filter((f) => f.status === 'planned' && f.date < today && f.date.startsWith(today.slice(0, 7)));
+      const lateIn = late.filter((f) => f.kind === 'income');
+      const lateOut = late.filter((f) => f.kind !== 'income');
+      if (lateIn.length) {
+        out.push({ label: `${lateIn.length} income${lateIn.length === 1 ? '' : 's'} not marked received`, detail: lateIn.map((f) => f.name).join(', '), link: '/planned-income', tone: 'warning' });
+      }
+      for (const kind of ['loan', 'bill', 'subscription'] as Kind[]) {
+        const list = lateOut.filter((f) => f.kind === kind);
+        if (!list.length) continue;
+        const total = list.reduce((s, f) => s + (f.currency === 'NIO' ? f.amount / this.fxRate : f.amount), 0);
+        out.push({
+          label: `${list.length} ${kind === 'loan' ? 'loan payment' : kind === 'bill' ? 'bill' : 'subscription'}${list.length === 1 ? '' : 's'} past due`,
+          detail: `≈ ${this.money(total, 'USD')} · ${[...new Set(list.map((f) => f.name))].slice(0, 3).join(', ')}`,
+          link: KIND_META[kind].link,
+          tone: 'danger',
+        });
+      }
+      if (this.earlierLoans.length) {
+        const t = this.earlierLoans.reduce((s, f) => s + (f.currency === 'NIO' ? f.amount / this.fxRate : f.amount), 0);
+        out.push({
+          label: `${this.earlierLoans.length} loan payment${this.earlierLoans.length === 1 ? '' : 's'} from earlier months not marked`,
+          detail: `≈ ${this.money(t, 'USD')} · mark paid or skip them on Loans`,
+          link: '/loans',
+          tone: 'warning',
+        });
+      }
+      const dupLoans = this.loans.filter((l) => (l.duplicateRecurring ?? []).length > 0);
+      if (dupLoans.length) {
+        out.push({
+          label: 'Loan payment also set up as a recurring expense',
+          detail: `${dupLoans.map((l) => l.name).join(', ')}: it may be paid twice. Left out of the forecast.`,
+          link: '/loans',
+          tone: 'warning',
+        });
+      }
+      const odd = this.loans.filter((l) => l.status === 'active' && l.principal > 0 && l.currentBalance > l.principal * 1.5);
+      if (odd.length) {
+        out.push({ label: 'Debt balance higher than the original loan', detail: odd.map((l) => `${l.name} (${this.money(l.currentBalance, l.currency)} vs ${this.money(l.principal, l.currency)})`).join(', '), link: '/loans', tone: 'info' });
+      }
+      const over = this.budgetAlerts.filter((b) => b.usage >= 100);
+      if (over.length) {
+        out.push({ label: `${over.length} budget${over.length === 1 ? '' : 's'} used up`, detail: over.map((b) => b.categoryName).join(', '), link: '/budgets', tone: 'warning' });
+      }
+      const dups = this.duplicateTransactions();
+      if (dups) {
+        out.push({ label: `${dups} possible duplicate transaction${dups === 1 ? '' : 's'} this month`, detail: 'Same day, account, amount and category', link: '/transactions', tone: 'info' });
+      }
+      return out;
+    });
+  }
+
+  private duplicateTransactions() {
+    const m = this.today().slice(0, 7);
+    const seen = new Map<string, number>();
+    for (const t of this.transactions) {
+      if (t.type === 'transfer' || !this.dayKey(t.date).startsWith(m)) continue;
+      const k = [this.dayKey(t.date), this.idOf(t.accountId), t.type, t.flow, t.amount, this.idOf(t.categoryId), t.notes ?? ''].join('|');
+      seen.set(k, (seen.get(k) ?? 0) + 1);
+    }
+    return [...seen.values()].filter((n) => n > 1).reduce((s, n) => s + n, 0);
+  }
+
+  // ------------------------------------------------------------ balances
+
+  cashAccounts() {
+    return this.accounts.filter((a) => a.type !== 'savings');
+  }
+
+  cash(): Multi {
+    return this.view('cash', [this.accounts], () => {
+      const t = zero();
+      for (const a of this.cashAccounts()) t[a.currency] += a.currentBalance ?? 0;
+      return t;
+    });
+  }
+
+  savings(): Multi {
+    return this.view('savings', [this.accounts], () => {
+      const t = zero();
+      for (const a of this.accounts) if (a.type === 'savings') t[a.currency] += a.currentBalance ?? 0;
+      return t;
+    });
+  }
+
+  debt(): Multi {
+    return this.view('debt', [this.loans], () => {
+      const t = zero();
+      for (const l of this.loans) if (l.status !== 'cancelled' && (l.currentBalance ?? 0) > 0) t[l.currency] += l.currentBalance;
+      return t;
+    });
+  }
+
+  fundedAccounts() {
+    return this.view('funded', [this.accounts, this.fxRate], () =>
+      this.accounts
+        .filter((a) => Math.abs(a.currentBalance ?? 0) > 0.004)
+        .sort((a, b) => this.toUsd(b.currentBalance ?? 0, b.currency) - this.toUsd(a.currentBalance ?? 0, a.currency)),
+    );
+  }
+
+  emptyAccounts() {
+    return this.accounts.length - this.fundedAccounts().length;
+  }
+
+  receivableUsd() {
+    return (this.overview?.totalReceivableUsd ?? 0) + (this.overview?.totalReceivableNio ?? 0) / this.fxRate;
+  }
+
+  showBusiness() {
+    return this.activeContracts > 0 || this.openEstimates > 0 || this.receivableUsd() > 0.5;
+  }
+
+  // ------------------------------------------------------------ history
+
+  history() {
+    return this.view('history', [this.transactions, this.fxRate], () => {
+      const month = this.today().slice(0, 7);
+      const months = [-5, -4, -3, -2, -1, 0].map((d) => this.addMonths(month, d));
+      const income = new Map(months.map((m) => [m, 0]));
+      const spend = new Map(months.map((m) => [m, 0]));
+      for (const t of this.transactions) {
+        const m = this.dayKey(t.date).slice(0, 7);
+        if (!income.has(m)) continue;
+        const v = this.toUsd(t.amount, t.currency);
+        if (t.type === 'income') income.set(m, income.get(m)! + v);
+        if (t.type === 'expense') spend.set(m, spend.get(m)! + v);
+      }
+      const inc = months.map((m) => income.get(m)!);
+      const sp = months.map((m) => spend.get(m)!);
+      const net = inc.reduce((a, b) => a + b, 0) - sp.reduce((a, b) => a + b, 0);
+      return { months, income: inc, spend: sp, net };
+    });
+  }
+
+  /** Average monthly spending over the last 3 complete months that have any. */
+  avgSpend() {
+    const h = this.history();
+    const done = h.spend.slice(2, 5).filter((v) => v > 0);
+    return done.length ? done.reduce((a, b) => a + b, 0) / done.length : 0;
+  }
+
+  runway(): number | null {
+    const avg = this.avgSpend();
+    return avg > 0 ? Math.max(0, this.usd(this.cash()) / avg) : null;
+  }
+
+  categories() {
+    return this.view('cats', [this.transactions, this.fxRate, this.budgetAlerts], () => {
+      const m = this.today().slice(0, 7);
+      const by = new Map<string, number>();
+      for (const t of this.transactions) {
+        if (t.type !== 'expense' || !this.dayKey(t.date).startsWith(m)) continue;
+        const name = t.categoryId && typeof t.categoryId === 'object' ? t.categoryId.name : 'No category';
+        by.set(name, (by.get(name) ?? 0) + this.toUsd(t.amount, t.currency));
+      }
+      const total = [...by.values()].reduce((a, b) => a + b, 0);
+      const ranked = [...by.entries()].sort((a, b) => b[1] - a[1]);
+      const top = ranked.slice(0, 5).map(([name, usd]) => ({ name, usd }));
+      const rest = ranked.slice(5).reduce((s, [, v]) => s + v, 0);
+      if (rest > 0) top.push({ name: 'Others', usd: rest });
+      const items = top.map((c, i) => ({
+        ...c,
+        pct: total > 0 ? (c.usd / total) * 100 : 0,
+        color: CAT_COLORS[i % CAT_COLORS.length],
+        budget: this.budgetAlerts.find((b) => b.categoryName === c.name) ?? null,
+      }));
+      return { total, items };
+    });
+  }
+
+  private buildChart() {
+    if (!this.transactions.length) return;
+    const h = this.history();
+    const label = (m: string, i: number) => {
+      const [y, mo] = m.split('-').map(Number);
+      const name = new Date(y, mo - 1, 1).toLocaleDateString('en-US', { month: 'short' });
+      return i === h.months.length - 1 ? `${name} (so far)` : name;
+    };
+    const fmt = (v: number) => (Math.abs(v) >= 1000 ? `$${(v / 1000).toFixed(1)}k` : `$${v.toFixed(0)}`);
+    this.chart = {
+      series: [
+        { name: 'Income', data: h.income.map((v) => Math.round(v * 100) / 100) },
+        { name: 'Spending', data: h.spend.map((v) => Math.round(v * 100) / 100) },
+      ],
+      chart: { type: 'bar', height: 250, toolbar: { show: false }, fontFamily: 'inherit', animations: { enabled: false } },
+      plotOptions: { bar: { columnWidth: '55%', borderRadius: 4 } },
+      dataLabels: { enabled: false },
+      colors: ['#10b981', '#f43f5e'],
+      xaxis: { categories: h.months.map(label), labels: { style: { colors: '#475569' } } },
+      yaxis: { labels: { formatter: fmt, style: { colors: '#64748b' } } },
+      legend: { position: 'top', horizontalAlign: 'left' },
+      tooltip: { y: { formatter: (v: number) => this.money(v, 'USD') } },
+      grid: { borderColor: '#e2e8f0', strokeDashArray: 3 },
+    };
+  }
+
+  // ------------------------------------------------------------ helpers
+
+  private view<T>(key: string, deps: unknown[], build: () => T): T {
+    const hit = this.viewCache.get(key);
+    if (hit && hit.deps.length === deps.length && hit.deps.every((d, i) => d === deps[i])) return hit.value as T;
+    const value = build();
+    this.viewCache.set(key, { deps, value });
+    return value;
+  }
+
+  meta(kind: Kind) {
+    return KIND_META[kind];
+  }
+
+  trackFlow(_: number, t: { flow: Flow }) {
+    return t.flow.id;
+  }
+
+  pct(b: { done: Multi; total: Multi }) {
+    const total = this.usd(b.total);
+    return total > 0 ? Math.min(100, (this.usd(b.done) / total) * 100) : 0;
+  }
+
+  private idOf(ref: unknown): string {
+    if (!ref) return '';
+    return typeof ref === 'string' ? ref : String((ref as { _id?: string })._id ?? '');
+  }
+
+  private toUsd(amount: number, currency: Cur) {
+    return currency === 'NIO' ? amount / (this.fxRate || 1) : amount;
+  }
+
+  usd(v: Multi) {
+    return v.USD + v.NIO / (this.fxRate || 1);
+  }
+
+  hasAny(v: Multi) {
+    return Math.abs(v.USD) > 0.004 || Math.abs(v.NIO) > 0.004;
+  }
+
+  money(amount: number, currency: Cur, decimals = 2) {
+    const value = Math.abs(Number(amount ?? 0)).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+    return `${amount < -0.004 ? '−' : ''}${currency === 'NIO' ? 'C$' : '$'}${value}`;
+  }
+
+  multi(v: Multi) {
+    const parts: string[] = [];
+    if (Math.abs(v.USD) > 0.004 || Math.abs(v.NIO) <= 0.004) parts.push(this.money(v.USD, 'USD'));
+    if (Math.abs(v.NIO) > 0.004) parts.push(this.money(v.NIO, 'NIO'));
+    return parts.join(' + ');
+  }
+
   firstName() {
     const name = this.authService.user()?.name || '';
     return name.split(' ')[0] || '';
   }
+
   greeting() {
     const h = new Date().getHours();
-    if (h < 12) return 'Good morning';
-    if (h < 18) return 'Good afternoon';
-    return 'Good evening';
+    return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
   }
+
   todayLabel() {
-    return new Date().toLocaleDateString('en-US', {
-      weekday: 'long',
-      month: 'long',
-      day: 'numeric',
-    });
-  }
-  monthLabel() {
-    return new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    return new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
   }
 
-  // ---- balances
-  balanceUsd() {
-    return this.financeOverview?.balanceUsd ?? 0;
-  }
-  /** Savings accounts are money set aside, not cash on hand. */
-  cashAccountCount() {
-    return this.accounts.filter((a) => a.type !== 'savings').length;
-  }
-  hasSavings() {
-    return (this.financeOverview?.savingsUsd ?? 0) !== 0 || (this.financeOverview?.savingsNio ?? 0) !== 0;
-  }
-  savingsLabel() {
-    const usd = this.financeOverview?.savingsUsd ?? 0;
-    const nio = this.financeOverview?.savingsNio ?? 0;
-    return [nio ? `C$${this.formatNumber(nio)}` : '', usd ? `$${this.formatNumber(usd)}` : ''].filter(Boolean).join(' + ');
-  }
-  balanceNio() {
-    return this.financeOverview?.balanceNio ?? 0;
-  }
-  totalCashUsdEquivalent() {
-    return this.balanceUsd() + this.balanceNio() / this.fxRate;
-  }
-  paidThisMonthUsdEq() {
-    return (this.overview?.totalPaidThisMonthUsd ?? 0) + (this.overview?.totalPaidThisMonthNio ?? 0) / this.fxRate;
-  }
-  totalOutstandingUsdEq() {
-    return (this.overview?.totalReceivableUsd ?? 0) + (this.overview?.totalReceivableNio ?? 0) / this.fxRate;
+  monthName() {
+    return new Date().toLocaleDateString('en-US', { month: 'long' });
   }
 
-  // ---- MoM change
-  incomeMoMChange() {
-    if (this.trends.length < 2) return 0;
-    const current = this.trends[this.trends.length - 1];
-    const prior = this.trends[this.trends.length - 2];
-    const cur = this.monthIncome(current);
-    const pri = this.monthIncome(prior);
-    if (pri === 0) return cur > 0 ? 100 : 0;
-    return ((cur - pri) / pri) * 100;
+  monthShort() {
+    return new Date().toLocaleDateString('en-US', { month: 'short' });
   }
 
-  // ---- confirmation rate
-  plannedConfirmationRate() {
-    const totals = this.plannedSummary?.totals;
-    if (!totals) return 0;
-    const planned = totals.plannedUsd + totals.plannedNio / this.fxRate;
-    const confirmed = totals.confirmedUsd + totals.confirmedNio / this.fxRate;
-    if (planned === 0) return 0;
-    return Math.min(100, Math.round((confirmed / planned) * 100));
+  private today() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
-  // ---- actions
-  actionGroups(): ActionGroup[] {
-    const groups: ActionGroup[] = [];
-    if ((this.plannedAlerts?.count ?? 0) > 0) {
-      groups.push({
-        key: 'planned',
-        label: 'Planned incomes overdue',
-        count: this.plannedAlerts!.count,
-        amountUsd: this.sumOccurrencesUsd(this.plannedAlerts!.items),
-        tone: 'danger',
-        link: '/planned-income',
-      });
-    }
-    if ((this.recurringAlerts?.count ?? 0) > 0) {
-      groups.push({
-        key: 'recurring',
-        label: 'Recurring expenses overdue',
-        count: this.recurringAlerts!.count,
-        amountUsd: this.sumOccurrencesUsd(this.recurringAlerts!.items),
-        tone: 'danger',
-        link: '/recurring-expenses',
-      });
-    }
-    if ((this.loanAlerts?.count ?? 0) > 0) {
-      groups.push({
-        key: 'loans',
-        label: 'Loan payments due',
-        count: this.loanAlerts!.count,
-        amountUsd: this.sumOccurrencesUsd(this.loanAlerts!.items),
-        tone: 'danger',
-        link: '/loans',
-      });
-    }
-    if ((this.subscriptionAlerts?.count ?? 0) > 0) {
-      groups.push({
-        key: 'subscriptions',
-        label: 'Subscriptions overdue',
-        count: this.subscriptionAlerts!.count,
-        amountUsd: this.sumOccurrencesUsd(this.subscriptionAlerts!.items),
-        tone: 'warning',
-        link: '/subscriptions',
-      });
-    }
-    if (this.budgetAlerts.length > 0) {
-      groups.push({
-        key: 'budgets',
-        label: 'Budget categories over threshold',
-        count: this.budgetAlerts.length,
-        amountUsd: this.budgetAlerts.reduce(
-          (s, b) => s + (b.currency === 'USD' ? b.spent : b.spent / this.fxRate),
-          0,
-        ),
-        tone: 'warning',
-        link: '/budgets',
-      });
-    }
-    if (this.overdueContracts.length > 0) {
-      groups.push({
-        key: 'contracts',
-        label: 'Contracts past due',
-        count: this.overdueContracts.length,
-        amountUsd: this.overdueContracts.reduce(
-          (s, c) => s + (c.currency === 'USD' ? c.balance || 0 : (c.balance || 0) / this.fxRate),
-          0,
-        ),
-        tone: 'danger',
-        link: '/contracts',
-      });
-    }
-    return groups;
+  private addMonths(month: string, delta: number) {
+    const [y, m] = month.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }
 
-  totalActions() {
-    return this.actionGroups().reduce((s, g) => s + g.count, 0);
+  private addDays(day: string, delta: number) {
+    const [y, m, d] = day.split('-').map(Number);
+    const x = new Date(y, m - 1, d + delta);
+    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
   }
 
-  private sumOccurrencesUsd(
-    items: Array<PlannedIncomeOccurrence | RecurringExpenseOccurrence | LoanPaymentOccurrence | SubscriptionOccurrence>,
-  ) {
-    return items.reduce(
-      (s, i) => s + (i.currency === 'USD' ? i.amount : i.amount / this.fxRate),
-      0,
-    );
+  private daysBetween(a: string, b: string) {
+    const [y1, m1, d1] = a.split('-').map(Number);
+    const [y2, m2, d2] = b.split('-').map(Number);
+    return Math.round((new Date(y2, m2 - 1, d2).getTime() - new Date(y1, m1 - 1, d1).getTime()) / 86_400_000);
   }
 
-  // ---- upcoming this week
-  upcomingThisWeek(): UpcomingItem[] {
-    const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const end = new Date(start.getTime() + 7 * 24 * 60 * 60 * 1000);
-    const items: UpcomingItem[] = [];
-
-    for (const o of this.plannedOccurrences) {
-      if (o.status !== 'planned') continue;
-      const d = new Date(o.date);
-      if (d >= start && d <= end) {
-        items.push({
-          name: this.refName(o.plannedIncomeId) || 'Planned income',
-          date: o.date,
-          amount: o.amount,
-          currency: o.currency,
-          flow: 'in',
-          source: 'planned-income',
-        });
-      }
-    }
-    for (const o of this.recurringOccurrences) {
-      if (o.status !== 'planned') continue;
-      const d = new Date(o.date);
-      if (d >= start && d <= end) {
-        items.push({
-          name: this.refName(o.recurringExpenseId) || 'Recurring expense',
-          date: o.date,
-          amount: o.amount,
-          currency: o.currency,
-          flow: 'out',
-          source: 'recurring-expense',
-        });
-      }
-    }
-
-    return items.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5);
+  /** Calendar days are saved at UTC midnight (read the date part); real timestamps in local time. */
+  private dayKey(value?: string) {
+    const s = String(value ?? '');
+    if (s.length === 10 || /T00:00:00(\.000)?Z$/.test(s)) return s.slice(0, 10);
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) return s.slice(0, 10);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
-  // ---- cashflow chart (ApexCharts)
-  cashflowChart: CashflowChartOptions | null = null;
-
-  /** Every income received that month (contracts, planned income, planner, manual). */
-  private monthIncome(t: TrendItem) {
-    return (t.incomeUsd ?? 0) + (t.incomeNio ?? 0) / this.fxRate;
-  }
-  /** totalReceivableUsd is already everything owed, in USD-equivalent. */
-  private monthReceivable(t: TrendItem) {
-    return t.totalReceivableUsd ?? 0;
-  }
-  avgIncome() {
-    if (this.trends.length === 0) return 0;
-    return this.trends.reduce((s, t) => s + this.monthIncome(t), 0) / this.trends.length;
-  }
-  totalReceived6m() {
-    return this.trends.reduce((s, t) => s + this.monthIncome(t), 0);
-  }
-  bestMonth() {
-    if (this.trends.length === 0) return '—';
-    const best = [...this.trends].sort((a, b) => this.monthIncome(b) - this.monthIncome(a))[0];
-    return this.formatMonth(best.month);
-  }
-  private formatMonth(iso: string) {
-    const [year, month] = iso.split('-').map(Number);
-    return new Date(year, (month || 1) - 1, 1).toLocaleDateString('en-US', { month: 'short' });
+  weekday(day: string) {
+    const [y, m, d] = day.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short' });
   }
 
-  private buildCashflowChart() {
-    if (this.trends.length === 0) {
-      this.cashflowChart = null;
-      return;
-    }
-    const categories = this.trends.map((t) => this.formatMonth(t.month));
-    const received = this.trends.map((t) => Math.round(this.monthIncome(t) * 100) / 100);
-    const outstanding = this.trends.map((t) => Math.round(this.monthReceivable(t) * 100) / 100);
-    const avg = Math.round(this.avgIncome() * 100) / 100;
-
-    void avg;
-
-    this.cashflowChart = {
-      series: [
-        { name: 'Received', data: received },
-        { name: 'Outstanding', data: outstanding },
-      ],
-      chart: {
-        type: 'line',
-        height: 340,
-        fontFamily: 'inherit',
-        toolbar: { show: false },
-        zoom: { enabled: false },
-        animations: { enabled: true, speed: 500 },
-      },
-      colors: ['#2563eb', '#22d3ee'],
-      plotOptions: {},
-      dataLabels: { enabled: false },
-      stroke: {
-        curve: 'smooth',
-        width: 3,
-        lineCap: 'round',
-      },
-      fill: { type: 'solid', opacity: 1 },
-      markers: {
-        size: 4,
-        strokeWidth: 0,
-        hover: { size: 6 },
-      },
-      xaxis: {
-        categories,
-        title: {
-          text: 'Months',
-          style: { color: '#0f172a', fontSize: '12px', fontWeight: 600 },
-        },
-        labels: {
-          style: { colors: '#64748b', fontSize: '11px', fontWeight: 500 },
-          rotate: 0,
-        },
-        axisBorder: { show: false },
-        axisTicks: { show: false },
-      },
-      yaxis: {
-        title: {
-          text: 'Amount (USD)',
-          style: { color: '#0f172a', fontSize: '12px', fontWeight: 600 },
-        },
-        labels: {
-          formatter: (val: number) => (val >= 1000 ? (val / 1000).toFixed(1) + 'k' : val.toFixed(0)),
-          style: { colors: '#94a3b8', fontSize: '11px' },
-        },
-      },
-      grid: {
-        borderColor: '#e2e8f0',
-        strokeDashArray: 4,
-        yaxis: { lines: { show: true } },
-        xaxis: { lines: { show: false } },
-        padding: { left: 16, right: 16, top: 0, bottom: 8 },
-      },
-      legend: {
-        position: 'bottom',
-        horizontalAlign: 'left',
-        markers: { size: 6, strokeWidth: 0, shape: 'circle' } as any,
-        itemMargin: { horizontal: 18, vertical: 4 },
-        fontSize: '13px',
-        fontWeight: 500,
-        labels: { colors: '#0f172a' },
-        offsetY: 6,
-      },
-      tooltip: {
-        shared: true,
-        intersect: false,
-        y: { formatter: (val: number) => `USD ${this.formatNumber(val)}` },
-        theme: 'light',
-      },
-      annotations: {},
-    };
-  }
-
-  // ---- insights
-  sortedAccounts() {
-    return [...this.accounts]
-      .sort((a, b) => (b.currentBalance ?? b.initialBalance) - (a.currentBalance ?? a.initialBalance))
-      .slice(0, 6);
-  }
-  accountInitial(type: string) {
-    if (type === 'bank') return 'BK';
-    if (type === 'paypal') return 'PP';
-    if (type === 'cash') return '$';
-    if (type === 'savings') return 'SV';
-    return '··';
-  }
-  accountBadgeClass(type: string) {
-    switch (type) {
-      case 'bank':
-        return 'bg-indigo-50 text-indigo-700';
-      case 'paypal':
-        return 'bg-sky-50 text-sky-700';
-      case 'cash':
-        return 'bg-emerald-50 text-emerald-700';
-      case 'savings':
-        return 'bg-amber-50 text-amber-700';
-      default:
-        return 'bg-slate-100 text-slate-700';
-    }
-  }
-  clientBarWidth(amount: number) {
-    const max = Math.max(...this.topClients.map((c) => c.total), 1);
-    return (amount / max) * 100;
-  }
-  budgetRows(): BudgetRow[] {
-    return this.topCategories.map((c) => {
-      const usage = c.budget > 0 ? c.total / c.budget : 0;
-      return {
-        categoryName: c.categoryName || '—',
-        spent: c.total,
-        budget: c.budget,
-        currency: c.currency,
-        usage,
-      };
-    });
-  }
-  usageBarClass(usage: number) {
-    if (usage > 1) return 'bg-rose-500';
-    if (usage > 0.8) return 'bg-amber-500';
-    return 'bg-emerald-500';
-  }
-  usageTextClass(usage: number) {
-    if (usage > 1) return 'text-rose-700';
-    if (usage > 0.8) return 'text-amber-700';
-    return 'text-slate-900';
-  }
-
-  // ---- contract helpers
-  getClientName(item: ContractItem) {
-    if (!item.clientId) return '—';
-    return typeof item.clientId === 'string' ? item.clientId : item.clientId.name || '—';
-  }
-  getServiceName(item: ContractItem) {
-    if (!item.serviceId) return '—';
-    return typeof item.serviceId === 'string' ? item.serviceId : item.serviceId.name || '—';
-  }
-  daysUntil(date?: string) {
-    if (!date) return 0;
-    const d = new Date(date).getTime();
-    return Math.max(0, Math.ceil((d - Date.now()) / (24 * 60 * 60 * 1000)));
-  }
-  daysAgo(date?: string) {
-    if (!date) return 0;
-    const d = new Date(date).getTime();
-    return Math.max(0, Math.ceil((Date.now() - d) / (24 * 60 * 60 * 1000)));
-  }
-
-  // ---- generic helpers
-  private refName(ref: string | { _id: string; name: string } | undefined): string {
-    if (!ref) return '';
-    return typeof ref === 'string' ? '' : ref.name || '';
-  }
-  private currentMonthIso() {
-    return new Date().toISOString().slice(0, 7);
-  }
-  private toIsoDate(d: Date) {
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${d.getFullYear()}-${month}-${day}`;
-  }
-  formatShortDate(date: string) {
-    return new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  }
-  formatNumber(n: number) {
-    return new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n || 0);
-  }
-  formatMoney(amount: number, currency: 'USD' | 'NIO' = 'USD') {
-    return `${currency} ${this.formatNumber(amount)}`;
+  shortDate(day: string) {
+    const [y, m, d] = day.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   }
 }
