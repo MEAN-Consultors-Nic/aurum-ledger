@@ -54,7 +54,7 @@ export class PlannedIncomesApiService {
     );
   }
 
-  confirmOccurrence(id: string, payload: { receivedAmount?: number; note?: string }) {
+  confirmOccurrence(id: string, payload: { receivedAmount?: number; receivedDate?: string; note?: string }) {
     return this.http.post<PlannedIncomeOccurrence>(
       `${environment.apiUrl}/planned-incomes/occurrences/${id}/confirm`,
       payload,
