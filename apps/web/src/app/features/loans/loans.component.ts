@@ -1,6 +1,7 @@
 import { Component, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormBuilder, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
+import { forkJoin } from 'rxjs';
 import { AccountsApiService } from '../../core/services/accounts-api.service';
 import { CategoriesApiService } from '../../core/services/categories-api.service';
 import { ConfirmService } from '../../core/services/confirm.service';
@@ -22,32 +23,36 @@ import { AccountItem } from '../../core/models/account.model';
 import { CategoryItem } from '../../core/models/category.model';
 import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/action-menu.component';
 
+type Multi = { USD: number; NIO: number };
+type PayFilter = 'all' | 'pending' | 'paid' | 'skipped';
+const zero = (): Multi => ({ USD: 0, NIO: 0 });
+const SHARE_COLORS = ['bg-rose-300', 'bg-amber-300', 'bg-violet-300', 'bg-sky-300', 'bg-lime-300', 'bg-slate-400'];
+
 @Component({
   selector: 'app-loans',
   standalone: true,
   imports: [CommonModule, FormsModule, ReactiveFormsModule, ActionMenuComponent],
   template: `
     <div class="space-y-6">
-      <!-- HERO -->
-      <header class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+      <!-- HEADER -->
+      <header class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div class="text-2xl font-semibold tracking-tight text-slate-900">Loans</div>
-          <div class="mt-1 text-sm text-slate-500">
-            Debt obligations — installments scheduled per month. Track principal, payments and remaining balance.
-          </div>
+          <div class="mt-1 text-sm text-slate-600">What you owe, what's due this month and when each debt ends.</div>
         </div>
         <div class="flex items-center gap-2">
-          <input
-            type="month"
-            [(ngModel)]="selectedMonth"
-            (ngModelChange)="loadMonth()"
-            class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-          />
+          <div class="inline-flex items-center rounded-lg border border-slate-200 bg-white">
+            <button type="button" (click)="shiftMonth(-1)" class="px-3.5 py-2 text-lg leading-none text-slate-600 hover:text-slate-900" aria-label="Previous month">‹</button>
+            <div class="min-w-[8.5rem] px-1 text-center text-sm font-semibold text-slate-900">{{ monthLabel() }}</div>
+            <button type="button" (click)="shiftMonth(1)" class="px-3.5 py-2 text-lg leading-none text-slate-600 hover:text-slate-900" aria-label="Next month">›</button>
+          </div>
           <button
-            (click)="openCreate()"
-            class="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-white"
+            *ngIf="selectedMonth !== currentMonth"
+            type="button"
+            (click)="goToMonth(currentMonth)"
+            class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            + Add loan
+            This month
           </button>
         </div>
       </header>
@@ -60,352 +65,380 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
         <button type="button" class="text-red-400 hover:text-red-600" (click)="actionError = ''">X</button>
       </div>
 
-      <!-- ALERT BANNER -->
-      <div
-        *ngIf="overdueCount() > 0"
-        class="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3"
-      >
-        <div class="mt-0.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-rose-100 text-sm font-bold text-rose-700">!</div>
-        <div class="flex-1">
-          <div class="text-sm font-semibold text-rose-900">
-            {{ overdueCount() }} loan payment{{ overdueCount() === 1 ? '' : 's' }} overdue
-          </div>
-          <div class="text-xs text-rose-800">
-            Confirm what was paid or omit if it didn't go through.
-          </div>
-        </div>
-      </div>
+      <!-- COMMAND CENTER -->
+      <section class="relative overflow-hidden rounded-2xl bg-slate-950 p-5 text-white shadow-lg sm:p-6">
+        <div class="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-rose-500/20 blur-3xl"></div>
+        <div class="pointer-events-none absolute -bottom-28 left-1/4 h-64 w-64 rounded-full bg-indigo-500/20 blur-3xl"></div>
+        <div class="pointer-events-none absolute inset-0 opacity-[0.07] [background-image:linear-gradient(rgba(255,255,255,.6)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.6)_1px,transparent_1px)] [background-size:28px_28px]"></div>
 
-      <!-- MONTH OVERVIEW -->
-      <section class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div class="grid gap-6 md:grid-cols-2">
+        <div class="relative flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div class="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">
-              {{ monthLabel() }} · {{ activeLoanCount() }} active {{ activeLoanCount() === 1 ? 'loan' : 'loans' }}
+            <div class="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.25em] text-rose-100">
+              <span class="h-1.5 w-1.5 rounded-full bg-rose-400"></span>
+              Total debt
             </div>
-            <div class="mt-2 text-3xl font-semibold text-slate-900">
-              {{ formatMoney(totalByCurrency('USD', 'planned'), 'USD') }}
-            </div>
-            <div class="text-sm text-slate-500">
-              + {{ formatMoney(totalByCurrency('NIO', 'planned'), 'NIO') }} due this month
-            </div>
-          </div>
-          <div class="md:text-right">
-            <div class="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">Paid so far</div>
-            <div class="mt-2 text-3xl font-semibold text-emerald-700">
-              {{ formatMoney(totalByCurrency('USD', 'confirmed'), 'USD') }}
-            </div>
-            <div class="text-sm text-slate-500">
-              + {{ formatMoney(totalByCurrency('NIO', 'confirmed'), 'NIO') }} paid
-            </div>
-          </div>
-        </div>
-
-        <div class="mt-6">
-          <div class="flex items-center justify-between text-xs text-slate-600">
-            <span>
-              {{ confirmationProgress().confirmed }} of {{ confirmationProgress().total }} installments paid
-            </span>
-            <span class="font-semibold text-slate-900">{{ confirmationProgress().percent }}%</span>
-          </div>
-          <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-            <div
-              class="h-full bg-emerald-500 transition-all"
-              [style.width.%]="confirmationProgress().percent"
-            ></div>
-          </div>
-        </div>
-
-        <div class="mt-5 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 text-xs text-slate-600">
-          <div>
-            Owed now (USD): <span class="font-semibold text-slate-900">{{ formatMoney(totalOutstanding('USD'), 'USD') }}</span>
-          </div>
-          <div class="md:text-right">
-            Owed now (NIO): <span class="font-semibold text-slate-900">{{ formatMoney(totalOutstanding('NIO'), 'NIO') }}</span>
-          </div>
-        </div>
-      </section>
-
-      <!-- SCHEDULE -->
-      <section class="rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div class="border-b border-slate-100 px-5 py-4">
-          <div class="text-sm font-semibold text-slate-900">Payment schedule</div>
-          <div class="text-xs text-slate-500">
-            Confirm each installment when paid, omit if it won't happen.
-          </div>
-        </div>
-
-        <ng-container *ngIf="grouped().overdue.length > 0">
-          <div class="flex items-center gap-2 border-t border-slate-100 bg-rose-50/40 px-5 py-2">
-            <span class="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-700">Overdue</span>
-            <span class="text-xs text-slate-500">{{ grouped().overdue.length }}</span>
-          </div>
-          <ul class="divide-y divide-slate-100">
-            <li *ngFor="let o of grouped().overdue" class="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="font-medium text-slate-900">{{ resolveLoanName(o) }}</span>
-                  <span class="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
-                    {{ daysOverdue(o.date) }}d overdue
-                  </span>
-                </div>
-                <div class="text-xs text-slate-500">Due {{ formatShortDate(o.date) }} · {{ resolveAccountName(o) }}</div>
-              </div>
-              <div class="font-semibold text-slate-900">{{ formatMoney(o.amount, o.currency) }}</div>
-              <div class="flex items-center gap-2">
-                <button (click)="confirm(o)" [disabled]="isWorking"
-                  class="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-white transition hover:bg-emerald-700 disabled:opacity-50">
-                  Confirm
-                </button>
-                <button (click)="omit(o)" [disabled]="isWorking"
-                  class="rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-rose-700 transition hover:bg-rose-50 disabled:opacity-50">
-                  Omit
-                </button>
-              </div>
-            </li>
-          </ul>
-        </ng-container>
-
-        <ng-container *ngIf="grouped().thisWeek.length > 0">
-          <div class="flex items-center gap-2 border-t border-slate-100 bg-amber-50/40 px-5 py-2">
-            <span class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-700">This week</span>
-            <span class="text-xs text-slate-500">{{ grouped().thisWeek.length }}</span>
-          </div>
-          <ul class="divide-y divide-slate-100">
-            <li *ngFor="let o of grouped().thisWeek" class="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
-              <div class="min-w-0 flex-1">
-                <div class="font-medium text-slate-900">{{ resolveLoanName(o) }}</div>
-                <div class="text-xs text-slate-500">Due {{ formatShortDate(o.date) }} · {{ resolveAccountName(o) }}</div>
-              </div>
-              <div class="font-semibold text-slate-900">{{ formatMoney(o.amount, o.currency) }}</div>
-              <div class="flex items-center gap-2">
-                <button (click)="confirm(o)" [disabled]="isWorking"
-                  class="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-white transition hover:bg-slate-800 disabled:opacity-50">
-                  Confirm
-                </button>
-                <button (click)="omit(o)" [disabled]="isWorking"
-                  class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-600 transition hover:bg-slate-50 disabled:opacity-50">
-                  Omit
-                </button>
-              </div>
-            </li>
-          </ul>
-        </ng-container>
-
-        <ng-container *ngIf="grouped().later.length > 0">
-          <div class="flex items-center gap-2 border-t border-slate-100 px-5 py-2">
-            <span class="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-sky-700">Later this month</span>
-            <span class="text-xs text-slate-500">{{ grouped().later.length }}</span>
-          </div>
-          <ul class="divide-y divide-slate-100">
-            <li *ngFor="let o of grouped().later" class="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
-              <div class="min-w-0 flex-1">
-                <div class="font-medium text-slate-900">{{ resolveLoanName(o) }}</div>
-                <div class="text-xs text-slate-500">Due {{ formatShortDate(o.date) }} · {{ resolveAccountName(o) }}</div>
-              </div>
-              <div class="font-semibold text-slate-900">{{ formatMoney(o.amount, o.currency) }}</div>
-              <div class="flex items-center gap-2">
-                <button (click)="confirm(o)" [disabled]="isWorking"
-                  class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-700 transition hover:bg-slate-50 disabled:opacity-50">
-                  Confirm
-                </button>
-                <button (click)="omit(o)" [disabled]="isWorking"
-                  class="rounded-lg px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500 transition hover:text-slate-700 disabled:opacity-50">
-                  Omit
-                </button>
-              </div>
-            </li>
-          </ul>
-        </ng-container>
-
-        <ng-container *ngIf="grouped().confirmed.length > 0">
-          <div class="flex items-center gap-2 border-t border-slate-100 bg-emerald-50/40 px-5 py-2">
-            <span class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-700">Paid</span>
-            <span class="text-xs text-slate-500">{{ grouped().confirmed.length }}</span>
-          </div>
-          <ul class="divide-y divide-slate-100">
-            <li *ngFor="let o of grouped().confirmed" class="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
-              <div class="flex min-w-0 flex-1 items-center gap-2">
-                <span class="text-emerald-600">✓</span>
-                <div class="min-w-0">
-                  <div class="font-medium text-slate-900">{{ resolveLoanName(o) }}</div>
-                  <div class="text-xs text-slate-500">Paid {{ formatShortDate(o.date) }} · {{ resolveAccountName(o) }}</div>
-                </div>
-              </div>
-              <div class="font-semibold text-emerald-700">{{ formatMoney(o.amount, o.currency) }}</div>
-            </li>
-          </ul>
-        </ng-container>
-
-        <ng-container *ngIf="grouped().omitted.length > 0">
-          <div class="flex items-center gap-2 border-t border-slate-100 px-5 py-2">
-            <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-600">Omitted</span>
-            <span class="text-xs text-slate-500">{{ grouped().omitted.length }}</span>
-          </div>
-          <ul class="divide-y divide-slate-100">
-            <li *ngFor="let o of grouped().omitted" class="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
-              <div class="min-w-0 flex-1 text-slate-400">
-                <div class="line-through">{{ resolveLoanName(o) }}</div>
-                <div class="text-xs">{{ formatShortDate(o.date) }} · {{ resolveAccountName(o) }}</div>
-              </div>
-              <div class="text-slate-400 line-through">{{ formatMoney(o.amount, o.currency) }}</div>
-              <button
-                (click)="reactivate(o)"
-                [disabled]="isWorking"
-                class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
-              >
-                Reactivate
-              </button>
-            </li>
-          </ul>
-        </ng-container>
-
-        <div *ngIf="occurrences.length === 0" class="px-5 py-10 text-center text-sm text-slate-500">
-          No scheduled payments this month.
-        </div>
-      </section>
-
-      <!-- LOANS LIST -->
-      <section class="rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div class="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
-          <div>
-            <div class="text-sm font-semibold text-slate-900">Debts</div>
-            <div class="text-xs text-slate-500">
-              Store credits, personal loans and other debts, with their balances and schedules.
+            <div class="mt-2 text-3xl font-semibold tabular-nums tracking-tight sm:text-4xl">≈ {{ money(usd(debt().total), 'USD') }}</div>
+            <div class="mt-1 text-sm text-slate-300">
+              {{ multi(debt().total) }} · {{ debt().count }} open debt{{ debt().count === 1 ? '' : 's' }}
+              <span *ngIf="debt().paused" class="text-slate-400">({{ debt().paused }} paused)</span>
             </div>
           </div>
           <button
+            type="button"
             (click)="openCreate()"
-            class="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-700 hover:bg-slate-50"
+            class="rounded-lg bg-white px-3 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-900 hover:bg-rose-50"
           >
             + Add loan
           </button>
         </div>
 
-        <!-- filters -->
-        <div *ngIf="loans.length > 0" class="space-y-3 border-b border-slate-100 px-5 py-3" data-testid="debt-filters">
-          <div class="-mx-1 flex flex-wrap gap-2" data-testid="debt-type-chips">
+        <div class="relative mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-3">
+            <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-300">Due in {{ monthShort() }}</div>
+            <div class="mt-1 text-lg font-semibold tabular-nums">{{ multi(month().due) }}</div>
+            <div class="text-xs text-slate-300">{{ month().count }} payment{{ month().count === 1 ? '' : 's' }} · ≈ {{ money(usd(month().due), 'USD') }}</div>
+          </div>
+          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-3">
+            <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-300">Paid</div>
+            <div class="mt-1 text-lg font-semibold tabular-nums text-emerald-300">{{ multi(month().paid) }}</div>
+            <div class="text-xs text-slate-300">{{ month().paidCount }} of {{ month().count }} payments</div>
+          </div>
+          <div class="rounded-xl border border-white/10 bg-white/[0.04] p-3">
+            <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-300">Still to pay</div>
+            <div class="mt-1 text-lg font-semibold tabular-nums">{{ multi(month().pending) }}</div>
+            <div class="text-xs text-slate-300">
+              {{ month().pendingCount }} payment{{ month().pendingCount === 1 ? '' : 's' }}{{ month().next ? ' · next ' + formatShortDate(month().next!) : '' }}
+            </div>
+          </div>
+          <div
+            class="rounded-xl border p-3"
+            [ngClass]="month().lateCount ? 'border-rose-400/40 bg-rose-500/10' : 'border-white/10 bg-white/[0.04]'"
+          >
+            <div class="text-[11px] font-semibold uppercase tracking-[0.16em]" [ngClass]="month().lateCount ? 'text-rose-200' : 'text-slate-300'">Late</div>
+            <div class="mt-1 text-lg font-semibold tabular-nums" [ngClass]="month().lateCount ? 'text-rose-200' : 'text-white'">
+              {{ month().lateCount ? multi(month().late) : 'Nothing late' }}
+            </div>
+            <div class="text-xs" [ngClass]="month().lateCount ? 'text-rose-200/80' : 'text-slate-300'">
+              {{ !month().lateCount ? 'All on schedule' : carried.length === month().lateCount ? 'from earlier months' : month().lateCount + ' past the due date' }}
+            </div>
+          </div>
+        </div>
+
+        <!-- month progress (by amount) -->
+        <div class="relative mt-5">
+          <div class="flex items-center justify-between text-xs text-slate-300">
+            <span>{{ monthLabel() }} payments</span>
+            <span class="font-semibold text-white">{{ month().pct }}% paid</span>
+          </div>
+          <div class="mt-1.5 flex h-2.5 w-full overflow-hidden rounded-full bg-white/15 ring-1 ring-inset ring-white/10" role="img" [attr.aria-label]="month().pct + '% of this month paid'">
+            <div class="h-full bg-emerald-400" [style.width.%]="month().bar.paid"></div>
+            <div class="h-full bg-rose-400" [style.width.%]="month().bar.late"></div>
+          </div>
+        </div>
+
+        <!-- who you owe -->
+        <div *ngIf="debt().share.length > 0" class="relative mt-5 border-t border-white/10 pt-4">
+          <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-300">Who you owe</div>
+          <div class="mt-2 flex h-2.5 w-full overflow-hidden rounded-full bg-white/10">
+            <div *ngFor="let s of debt().share" class="h-full" [ngClass]="s.color" [style.width.%]="s.pct" [title]="s.name + ' ' + s.pct.toFixed(0) + '%'"></div>
+          </div>
+          <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300">
+            <span *ngFor="let s of debt().share" class="inline-flex items-center gap-1.5">
+              <span class="h-2 w-2 rounded-full" [ngClass]="s.color"></span>{{ s.name }} <span class="font-semibold text-white">{{ s.pct | number: '1.0-0' }}%</span>
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCHEDULE -->
+      <section class="rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+          <div>
+            <div class="text-sm font-semibold text-slate-900">Payments this month</div>
+            <div class="text-xs text-slate-600">Mark each one as paid when you pay it, or skip it if it won't happen this month.</div>
+          </div>
+          <div class="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-semibold" role="group" aria-label="Filter payments">
             <button
-              *ngFor="let t of debtTabs()"
+              *ngFor="let f of payFilters"
               type="button"
-              (click)="debtFilter = t.key"
-              class="rounded-full border px-3 py-1 text-xs font-semibold transition"
-              [ngClass]="debtFilter === t.key
-                ? 'border-slate-900 bg-slate-900 text-white'
-                : 'border-slate-200 text-slate-600 hover:bg-slate-50'"
+              (click)="payFilter = f.key"
+              [attr.aria-pressed]="payFilter === f.key"
+              class="rounded-md px-2.5 py-2"
+              [ngClass]="payFilter === f.key ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'"
             >
-              {{ t.label }} · {{ t.count }}
+              {{ f.label }} <span class="opacity-75">{{ payFilterCount(f.key) }}</span>
             </button>
           </div>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" data-testid="status-chips">
+        </div>
+
+        <ng-container *ngFor="let half of halves()">
+          <div *ngIf="half.earlier" class="border-b border-rose-100 bg-rose-50 px-5 py-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-semibold text-rose-900">
+                {{ half.count }} unpaid payment{{ half.count === 1 ? '' : 's' }} from earlier months · {{ multi(half.total) }}
+              </span>
+              <button
+                type="button"
+                (click)="showCarried = !showCarried"
+                [attr.aria-expanded]="showCarried"
+                class="rounded-lg border border-rose-200 bg-white px-3 py-1.5 font-semibold text-rose-800 hover:bg-rose-100"
+              >
+                {{ showCarried ? 'Hide' : 'Review' }}
+              </button>
+            </div>
+            <div class="mt-1 text-rose-800">
+              Mark paid only what isn't recorded yet. Already lowered the balance another way? Skip it so it isn't counted twice.
+            </div>
+          </div>
+          <div *ngIf="!half.earlier" class="flex items-center justify-between gap-3 bg-slate-50 px-5 py-2 text-xs">
+            <span class="font-semibold uppercase tracking-wide text-slate-600">{{ half.label }}</span>
+            <span class="tabular-nums text-slate-600">
+              <span class="font-semibold" [ngClass]="hasAny(half.paid) ? 'text-emerald-700' : 'text-slate-500'">{{ multi(half.paid) }} paid</span>
+              · {{ multi(half.total) }} total
+            </span>
+          </div>
+          <ul class="divide-y divide-slate-100">
+            <li
+              *ngFor="let o of half.items; trackBy: trackOcc"
+              class="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:flex-nowrap sm:px-5"
+              [ngClass]="{ 'bg-rose-50/50': payState(o) === 'late' }"
+            >
+              <div class="flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-xl text-center leading-none" [ngClass]="payTile(o)">
+                <span class="text-[10px] font-semibold uppercase">{{ isCarried(o) ? monthOf(o.date) : weekday(o.date) }}</span>
+                <span class="mt-0.5 text-base font-bold">{{ dayNum(o.date) }}</span>
+              </div>
+
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="break-words font-medium" [ngClass]="o.status === 'omitted' ? 'text-slate-400 line-through' : 'text-slate-900'">{{ resolveLoanName(o) }}</span>
+                  <span class="rounded-full px-2 py-0.5 text-[11px] font-semibold" [ngClass]="payPill(o).cls">{{ payPill(o).label }}</span>
+                </div>
+                <div class="break-words text-xs text-slate-500">
+                  {{ o.status === 'confirmed' ? 'Paid from' : 'From' }} {{ resolveAccountName(o) }}<span *ngIf="crossNote(o) as c"> · {{ c }}</span>
+                </div>
+                <div *ngIf="overBalance(o) as ob" class="mt-0.5 text-xs font-medium text-amber-700">Only {{ ob }} left on this debt</div>
+              </div>
+
+              <div class="ml-auto shrink-0 text-right sm:w-32">
+                <div
+                  class="font-semibold tabular-nums"
+                  [ngClass]="o.status === 'confirmed' ? 'text-emerald-700' : o.status === 'omitted' ? 'text-slate-400 line-through' : 'text-slate-900'"
+                >
+                  {{ money(o.status === 'confirmed' ? (o.paidAmount ?? o.amount) : o.amount, o.currency) }}
+                </div>
+                <div *ngIf="o.status === 'confirmed' && o.interestPaid > 0" class="text-xs tabular-nums text-slate-500">
+                  {{ money(o.interestPaid, o.currency) }} interest
+                </div>
+              </div>
+
+              <div *ngIf="o.status === 'confirmed'" class="hidden sm:block sm:w-48 sm:shrink-0" aria-hidden="true"></div>
+              <div *ngIf="o.status !== 'confirmed'" class="flex w-full justify-end gap-2 sm:w-48 sm:shrink-0">
+                <ng-container *ngIf="o.status === 'planned'">
+                  <button
+                    type="button"
+                    (click)="confirm(o)"
+                    [disabled]="isWorking"
+                    class="flex-1 rounded-lg px-3 py-2.5 text-xs font-semibold text-white disabled:opacity-50 sm:flex-none sm:py-2"
+                    [ngClass]="payState(o) === 'late' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-slate-900 hover:bg-slate-800'"
+                  >
+                    Mark paid
+                  </button>
+                  <button
+                    type="button"
+                    (click)="omit(o)"
+                    [disabled]="isWorking"
+                    class="whitespace-nowrap rounded-lg border border-slate-200 px-3 py-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50 sm:py-2"
+                    title="Skip this payment this month (you can restore it)"
+                  >
+                    Skip
+                  </button>
+                </ng-container>
+                <button
+                  *ngIf="o.status === 'omitted'"
+                  type="button"
+                  (click)="reactivate(o)"
+                  [disabled]="isWorking"
+                  class="rounded-lg border border-slate-200 px-3 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:py-2"
+                >
+                  Restore
+                </button>
+              </div>
+            </li>
+          </ul>
+        </ng-container>
+
+        <div *ngIf="occurrences.length > 0 && halves().length === 0" class="px-5 py-8 text-center text-sm text-slate-500">
+          Nothing here with this filter.
+        </div>
+        <div *ngIf="occurrences.length === 0" class="px-5 py-10 text-center text-sm text-slate-500">
+          No scheduled payments in {{ monthLabel() }}.
+        </div>
+      </section>
+
+      <!-- DEBTS -->
+      <section class="space-y-3">
+        <div class="flex flex-wrap items-end justify-between gap-3 border-b border-slate-200 pb-3" data-testid="debt-filters">
+          <div>
+            <div class="text-sm font-semibold text-slate-900">Your debts</div>
+            <div class="text-xs text-slate-600" data-testid="tab-totals">
+              Owed in this view: <span class="font-semibold text-slate-900">{{ multi(tabOwedMulti()) }}</span>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <div *ngIf="showTypeChips()" class="inline-flex flex-wrap gap-1.5" data-testid="debt-type-chips">
+              <button
+                *ngFor="let t of debtTabs()"
+                type="button"
+                (click)="debtFilter = t.key"
+                [class.hidden]="t.key !== 'all' && t.count === 0"
+                class="rounded-full border px-3 py-1.5 text-xs font-semibold transition"
+                [ngClass]="debtFilter === t.key ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'"
+              >
+                {{ t.label }} · {{ t.count }}
+              </button>
+            </div>
+            <div class="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" data-testid="status-chips">
               <button
                 *ngFor="let f of statusTabs"
                 type="button"
                 (click)="statusFilter = f.key"
-                class="rounded-md px-3 py-1 text-[11px] font-semibold transition"
-                [ngClass]="statusFilter === f.key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'"
+                [attr.aria-pressed]="statusFilter === f.key"
+                class="rounded-md px-3 py-1.5 text-xs font-semibold transition"
+                [ngClass]="statusFilter === f.key ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'"
               >
                 {{ f.label }}
               </button>
             </div>
-            <div class="text-xs text-slate-600" data-testid="tab-totals">
-              Owed here:
-              <span class="font-semibold text-slate-900">{{ formatMoney(tabOwed('USD'), 'USD') }}</span>
-              +
-              <span class="font-semibold text-slate-900">{{ formatMoney(tabOwed('NIO'), 'NIO') }}</span>
-            </div>
           </div>
         </div>
 
-        <div *ngIf="loans.length === 0" class="px-5 py-10 text-center text-sm text-slate-500">
-          No loans yet. Add one to start tracking installments.
+        <div *ngIf="loans.length === 0" class="rounded-2xl border border-dashed border-slate-300 px-5 py-10 text-center text-sm text-slate-500">
+          No loans yet. Add one to start tracking payments.
         </div>
-        <div
-          *ngIf="loans.length > 0 && visibleLoans().length === 0"
-          class="px-5 py-10 text-center text-sm text-slate-500"
-        >
+        <div *ngIf="loans.length > 0 && visibleLoans().length === 0" class="rounded-2xl border border-dashed border-slate-300 px-5 py-10 text-center text-sm text-slate-500">
           Nothing in this view.
         </div>
 
-        <ul *ngIf="visibleLoans().length > 0" class="divide-y divide-slate-100">
-          <li *ngFor="let s of visibleLoans()" class="grid grid-cols-1 gap-3 px-5 py-4 md:grid-cols-[1fr_auto_auto_auto]" [attr.data-loan]="s.name">
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="font-medium text-slate-900">{{ s.name }}</span>
-                <span class="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-violet-700" data-testid="debt-badge">
-                  {{ debtTypeLabel(s.debtType) }}
-                </span>
-                <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase"
-                  [ngClass]="s.kind === 'interest_bearing' ? 'bg-amber-50 text-amber-700' : 'bg-sky-50 text-sky-700'">
-                  {{ s.kind === 'interest_bearing' ? s.interestRatePercent + '% ' + periodWord(s) : 'Fixed instalment' }}
-                </span>
-                <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase"
-                  [ngClass]="statusClass(s)">
-                  {{ s.status === 'settled' ? 'Settled' : s.isActive ? 'Active' : 'Inactive' }}
-                </span>
+        <div class="grid gap-4 md:grid-cols-2">
+          <article
+            *ngFor="let s of visibleLoans(); trackBy: trackLoan"
+            class="relative flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+            [ngClass]="{ 'opacity-70': !s.isActive && s.status === 'active' }"
+            [attr.data-loan]="s.name"
+          >
+            <div class="absolute inset-x-0 top-0 h-1" [ngClass]="s.status === 'settled' ? 'bg-emerald-500' : s.kind === 'interest_bearing' ? 'bg-gradient-to-r from-amber-400 to-rose-500' : 'bg-gradient-to-r from-sky-400 to-indigo-500'"></div>
+
+            <div class="flex items-start gap-3">
+              <div class="min-w-0 flex-1">
+                <div class="break-words font-semibold text-slate-900">{{ s.name }}</div>
+                <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                  <span *ngIf="s.debtType && s.debtType !== 'other'" class="rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-700" data-testid="debt-badge">
+                    {{ debtTypeLabel(s.debtType) }}
+                  </span>
+                  <span class="rounded-full px-2 py-0.5 text-[11px] font-semibold" [ngClass]="s.kind === 'interest_bearing' ? 'bg-amber-50 text-amber-800' : 'bg-sky-50 text-sky-700'">
+                    {{ s.kind === 'interest_bearing' ? s.interestRatePercent + '% ' + periodWord(s) + ' interest' : 'Fixed payments' }}
+                  </span>
+                  <span *ngIf="s.status === 'settled'" class="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">Paid off</span>
+                  <span *ngIf="s.status === 'active' && !s.isActive" class="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-700">Paused</span>
+                </div>
               </div>
+              <app-action-menu [items]="sourceActions(s)" />
+            </div>
+
+            <div class="mt-3 flex items-end justify-between gap-3">
+              <div>
+                <div class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Still owed</div>
+                <div class="text-2xl font-semibold tabular-nums text-slate-900">{{ money(s.currentBalance, s.currency) }}</div>
+                <div class="min-h-[1rem] text-xs tabular-nums text-slate-500">
+                  <ng-container *ngIf="s.currency === 'NIO' && s.currentBalance > 0">≈ {{ money(s.currentBalance / fxRate, 'USD') }}</ng-container>
+                </div>
+              </div>
+              <div class="text-right">
+                <div class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{{ s.kind === 'interest_bearing' ? 'Interest per period' : 'Each payment' }}</div>
+                <div class="font-semibold tabular-nums text-slate-900">
+                  {{ money(s.kind === 'interest_bearing' ? s.nextInterestDue : s.installmentAmount, s.currency) }}
+                </div>
+                <div class="text-xs text-slate-500">{{ scheduleText(s) }}</div>
+              </div>
+            </div>
+
+            <button
+              *ngIf="s.settledButOwed"
+              type="button"
+              (click)="openAdjust(s)"
+              class="mt-3 inline-flex max-w-full items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-left text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              data-testid="settled-owed-badge"
+            >
+              ⚠ Settled but {{ money(s.currentBalance, s.currency) }} owed — adjust balance
+            </button>
+
+            <!-- progress -->
+            <div class="mb-4 mt-4">
+              <div class="flex items-center justify-between text-xs">
+                <span class="text-slate-600">
+                  <ng-container *ngIf="!paidOff(s).above">{{ money(paidOff(s).paid, s.currency) }} of {{ money(s.principal, s.currency) }} paid off</ng-container>
+                  <ng-container *ngIf="paidOff(s).above"><span class="font-medium text-amber-700">Owes more than the original {{ money(s.principal, s.currency) }}</span></ng-container>
+                </span>
+                <span class="font-semibold tabular-nums text-slate-900">{{ paidOff(s).pct }}%</span>
+              </div>
+              <div class="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                <div class="h-full rounded-full" [ngClass]="s.status === 'settled' ? 'bg-emerald-500' : 'bg-gradient-to-r from-emerald-500 to-teal-400'" [style.width.%]="paidOff(s).pct"></div>
+              </div>
+              <div class="mt-1.5 flex flex-wrap justify-between gap-x-3 text-xs text-slate-500">
+                <span>
+                  <ng-container *ngIf="s.remainingInstallments">{{ s.remainingInstallments }} payment{{ s.remainingInstallments === 1 ? '' : 's' }} left</ng-container>
+                  <ng-container *ngIf="eta(s) as e"> · done ≈ {{ e }}</ng-container>
+                  <ng-container *ngIf="s.kind === 'interest_bearing' && s.status === 'active' && s.currentBalance > 0">No fixed end — pay capital to finish</ng-container>
+                  <ng-container *ngIf="s.status === 'settled' && s.payoffAmount">
+                    Paid off {{ s.settledAt ? 'on ' + formatShortDate(s.settledAt) : '' }} with {{ money(s.payoffAmount, s.currency) }}
+                    <span *ngIf="s.payoffWrittenOff">· {{ money(s.payoffWrittenOff, s.currency) }} forgiven</span>
+                  </ng-container>
+                </span>
+                <span *ngIf="s.interestPaidTotal > 0">{{ money(s.interestPaidTotal, s.currency) }} paid in interest</span>
+              </div>
+            </div>
+
+            <div
+              *ngFor="let d of s.duplicateRecurring || []"
+              class="mt-3 flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+              data-testid="duplicate-note"
+            >
+              <span>
+                Also set up as the recurring expense “{{ d.name }}” ({{ money(d.amount, d.currency) }}). Payments made there don't lower this balance.
+              </span>
               <button
-                *ngIf="s.settledButOwed"
                 type="button"
-                (click)="openAdjust(s)"
-                class="mt-2 inline-flex max-w-full items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-left text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
-                data-testid="settled-owed-badge"
+                (click)="disableRecurring(s, d)"
+                [disabled]="isWorking"
+                class="self-start rounded-md border border-amber-400 bg-white px-2 py-1 font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
               >
-                ⚠ Settled but {{ money(s.currentBalance, s.currency) }} owed — adjust balance
+                Turn off that recurring expense
               </button>
-              <div class="mt-1 text-xs text-slate-500">{{ resolveAccountName(s) }} · {{ scheduleLabel(s) }}</div>
-              <div class="mt-2 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-slate-100">
-                <div class="h-full bg-emerald-500 transition-all" [style.width.%]="s.progressPercent"></div>
-              </div>
-              <div class="mt-1 text-[11px] text-slate-500">
-                {{ formatMoney(s.principalPaidTotal, s.currency) }} of
-                {{ formatMoney(s.principal, s.currency) }} capital repaid
-                <span *ngIf="s.interestPaidTotal > 0">
-                  · {{ formatMoney(s.interestPaidTotal, s.currency) }} paid in interest
-                </span>
-              </div>
-              <div *ngIf="s.status === 'settled' && s.payoffAmount" class="mt-1 text-[11px] font-medium text-emerald-700">
-                Paid off {{ s.settledAt ? 'on ' + formatShortDate(s.settledAt) : '' }} with {{ formatMoney(s.payoffAmount, s.currency) }}
-                <span *ngIf="s.payoffWrittenOff" class="text-slate-500">· {{ formatMoney(s.payoffWrittenOff, s.currency) }} forgiven</span>
-              </div>
-              <div
-                *ngFor="let d of s.duplicateRecurring || []"
-                class="mt-2 flex flex-col gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 sm:flex-row sm:items-center"
-                data-testid="duplicate-note"
-              >
-                <span class="min-w-0 flex-1">
-                  Also set up as recurring expense “{{ d.name }}” ({{ money(d.amount, d.currency) }}) — payments made
-                  there do not lower this balance.
-                </span>
+            </div>
+
+            <div class="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
+              <span class="min-w-0 text-slate-500">From {{ resolveAccountName(s) }}<ng-container *ngIf="nextFor(s) as n"> · <span [ngClass]="daysOverdue(n) > 0 ? 'font-semibold text-rose-700' : ''">{{ daysOverdue(n) > 0 ? 'late since ' : 'next ' }}{{ formatShortDate(n) }}</span></ng-container></span>
+              <div class="flex shrink-0 gap-2">
+                <button type="button" (click)="openSchedule(s)" class="rounded-lg px-2.5 py-1.5 font-semibold text-slate-600 hover:bg-slate-50">History</button>
                 <button
+                  *ngIf="s.status === 'active' && s.currentBalance > 0"
                   type="button"
-                  (click)="disableRecurring(s, d)"
-                  [disabled]="isWorking"
-                  class="self-start rounded-md border border-amber-400 bg-white px-2 py-1 font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                  (click)="openAbono(s)"
+                  class="rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-800 hover:bg-slate-50"
                 >
-                  Disable that recurring expense
+                  Extra payment
                 </button>
               </div>
             </div>
-            <div class="text-left md:min-w-32 md:text-right">
-              <div class="text-[10px] uppercase tracking-wide text-slate-400">Balance owed</div>
-              <div class="text-sm font-semibold text-slate-900">{{ formatMoney(s.currentBalance, s.currency) }}</div>
-            </div>
-            <div class="text-left md:min-w-32 md:text-right">
-              <div class="text-[10px] uppercase tracking-wide text-slate-400">
-                {{ s.kind === 'interest_bearing' ? 'Next interest' : 'Instalment' }}
-              </div>
-              <div class="text-sm font-semibold text-slate-900">
-                {{ formatMoney(s.kind === 'interest_bearing' ? s.nextInterestDue : s.installmentAmount, s.currency) }}
-              </div>
-              <div *ngIf="s.remainingInstallments" class="text-[11px] text-slate-500">
-                {{ s.remainingInstallments }} left
-              </div>
-            </div>
-            <app-action-menu [items]="sourceActions(s)" />
-          </li>
-        </ul>
+          </article>
+          <button
+            type="button"
+            (click)="openCreate()"
+            class="flex min-h-[4rem] items-center justify-center rounded-2xl border border-dashed border-slate-300 text-sm font-semibold text-slate-600 hover:border-slate-400 hover:text-slate-800 md:col-span-2"
+          >
+            + Add loan
+          </button>
+        </div>
       </section>
     </div>
 
@@ -1356,7 +1389,20 @@ export class LoansComponent implements OnInit {
   fxRate = 36;
   editing: LoanItem | null = null;
   form: FormGroup;
-  selectedMonth = new Date().toISOString().slice(0, 7);
+  readonly currentMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+  selectedMonth = this.currentMonth;
+  payFilter: PayFilter = 'all';
+  readonly payFilters: Array<{ key: PayFilter; label: string }> = [
+    { key: 'all', label: 'All' },
+    { key: 'pending', label: 'To pay' },
+    { key: 'paid', label: 'Paid' },
+    { key: 'skipped', label: 'Skipped' },
+  ];
+  /** Planned instalments of the 3 previous months still unpaid (current month only). */
+  carried: LoanPaymentOccurrence[] = [];
+  /** The earlier-months group starts folded: those may have been settled outside Helm. */
+  showCarried = false;
+  private viewCache = new Map<string, { deps: unknown[]; value: unknown }>();
 
   constructor(
     private readonly fb: FormBuilder,
@@ -1413,7 +1459,29 @@ export class LoansComponent implements OnInit {
   }
 
   loadMonth() {
-    this.loansApi.occurrences(this.selectedMonth).subscribe({ next: (items) => (this.occurrences = items) });
+    const month = this.selectedMonth;
+    this.loansApi.occurrences(month).subscribe({
+      next: (items) => {
+        if (month === this.selectedMonth) this.occurrences = items;
+      },
+    });
+    // Unpaid instalments from earlier months stay due: show them on the current month.
+    this.carried = [];
+    if (month !== this.currentMonth) return;
+    const [y, m] = month.split('-').map(Number);
+    const previous = [1, 2, 3].map((back) => {
+      const d = new Date(y, m - 1 - back, 1);
+      return this.loansApi.occurrences(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+    });
+    forkJoin(previous).subscribe({
+      next: (lists) => {
+        if (month !== this.selectedMonth) return;
+        this.carried = lists
+          .flat()
+          .filter((o) => o.status === 'planned')
+          .sort((a, b) => this.dateKey(a.date).localeCompare(this.dateKey(b.date)));
+      },
+    });
   }
 
   openCreate() {
@@ -1771,7 +1839,9 @@ export class LoansComponent implements OnInit {
     }
     this.actionError = '';
     const loan = this.loans.find((candidate) => candidate._id === this.resolveLoanId(item)) ?? null;
-    this.payment = { occurrence: item, loan, amount: item.amount };
+    const owed = loan?.kind === 'fixed_installment' ? loan.currentBalance || 0 : 0;
+    const amount = owed > 0.004 && owed < item.amount ? Math.round(owed * 100) / 100 : item.amount;
+    this.payment = { occurrence: item, loan, amount };
   }
 
   /**
@@ -2424,37 +2494,67 @@ export class LoansComponent implements OnInit {
     return `${currency} ${amount.toFixed(2)}`;
   }
 
-  // ----- helpers for revamped UI -----
+  // ----- revamped page: month, totals, schedule, debt cards -----
+
   monthLabel(): string {
-    const [yearStr, monthStr] = this.selectedMonth.split('-');
-    const year = Number(yearStr);
-    const monthIndex = Number(monthStr) - 1;
-    if (Number.isNaN(year) || Number.isNaN(monthIndex)) return this.selectedMonth;
-    return new Date(year, monthIndex, 1).toLocaleDateString('en-US', {
-      month: 'long',
-      year: 'numeric',
-    });
+    const [y, m] = this.selectedMonth.split('-').map(Number);
+    if (!y || !m) return this.selectedMonth;
+    return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   }
 
-  confirmationProgress() {
-    const total = this.occurrences.length;
-    const confirmed = this.occurrences.filter((o) => o.status === 'confirmed').length;
-    const percent = total === 0 ? 0 : Math.round((confirmed / total) * 100);
-    return { confirmed, total, percent };
+  monthShort(): string {
+    const [y, m] = this.selectedMonth.split('-').map(Number);
+    if (!y || !m) return this.selectedMonth;
+    return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short' });
+  }
+
+  shiftMonth(delta: number) {
+    const [y, m] = this.selectedMonth.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    this.goToMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  }
+
+  goToMonth(month: string) {
+    if (month === this.selectedMonth) return;
+    this.selectedMonth = month;
+    this.occurrences = [];
+    this.loadMonth();
+  }
+
+  // Calendar days are stored at UTC midnight: read the YYYY-MM-DD part so the
+  // 15th never shows as the 14th in Nicaragua (UTC-6).
+  private dateKey(value?: string) {
+    return String(value ?? '').slice(0, 10);
+  }
+
+  private localKey(d = new Date()) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  private asLocalDate(value?: string) {
+    const [y, m, d] = this.dateKey(value).split('-').map(Number);
+    return new Date(y, (m || 1) - 1, d || 1);
+  }
+
+  private daysUntil(value?: string) {
+    const [y, m, d] = this.localKey().split('-').map(Number);
+    return Math.round((this.asLocalDate(value).getTime() - new Date(y, m - 1, d).getTime()) / 86_400_000);
+  }
+
+  dayNum(value?: string) {
+    return Number(this.dateKey(value).slice(8, 10)) || 0;
+  }
+
+  weekday(value?: string) {
+    return this.asLocalDate(value).toLocaleDateString('en-US', { weekday: 'short' });
   }
 
   daysOverdue(date?: string): number {
-    if (!date) return 0;
-    const d = new Date(date).getTime();
-    if (Number.isNaN(d)) return 0;
-    return Math.max(0, Math.floor((Date.now() - d) / (24 * 60 * 60 * 1000)));
+    return date ? Math.max(0, -this.daysUntil(date)) : 0;
   }
 
   overdueCount(): number {
-    const now = Date.now();
-    return this.occurrences.filter(
-      (o) => o.status === 'planned' && new Date(o.date).getTime() < now,
-    ).length;
+    return this.occurrences.filter((o) => o.status === 'planned' && this.daysUntil(o.date) < 0).length;
   }
 
   activeLoanCount(): number {
@@ -2480,38 +2580,299 @@ export class LoansComponent implements OnInit {
       .reduce((sum, l) => sum + (l.principal ?? 0), 0);
   }
 
-  grouped() {
-    const now = Date.now();
-    const week = now + 7 * 24 * 60 * 60 * 1000;
-    const groups = {
-      overdue: [] as LoanPaymentOccurrence[],
-      thisWeek: [] as LoanPaymentOccurrence[],
-      later: [] as LoanPaymentOccurrence[],
-      confirmed: [] as LoanPaymentOccurrence[],
-      omitted: [] as LoanPaymentOccurrence[],
-    };
-    for (const o of this.occurrences) {
-      const t = new Date(o.date).getTime();
-      if (o.status === 'confirmed') groups.confirmed.push(o);
-      else if (o.status === 'omitted') groups.omitted.push(o);
-      else if (Number.isNaN(t)) groups.later.push(o);
-      else if (t < now) groups.overdue.push(o);
-      else if (t <= week) groups.thisWeek.push(o);
-      else groups.later.push(o);
+  usd(v: Multi) {
+    return v.USD + v.NIO / (this.fxRate || 1);
+  }
+
+  /** "$800.00 + C$16,890.00"; a currency only shows when present. */
+  multi(v: Multi) {
+    const parts: string[] = [];
+    if (Math.abs(v.USD) > 0.004 || Math.abs(v.NIO) <= 0.004) parts.push(this.money(v.USD, 'USD'));
+    if (Math.abs(v.NIO) > 0.004) parts.push(this.money(v.NIO, 'NIO'));
+    return parts.join(' + ');
+  }
+
+  hasAny(v: Multi) {
+    return Math.abs(v.USD) > 0.004 || Math.abs(v.NIO) > 0.004;
+  }
+
+  private paidOf(o: LoanPaymentOccurrence) {
+    return o.paidAmount ?? o.amount;
+  }
+
+  /** Derived views, cached per loaded arrays and filters (both arrays are replaced on reload). */
+  private view<T>(key: string, deps: unknown[], build: () => T): T {
+    const hit = this.viewCache.get(key);
+    if (hit && hit.deps.length === deps.length && hit.deps.every((d, i) => d === deps[i])) return hit.value as T;
+    const value = build();
+    this.viewCache.set(key, { deps, value });
+    return value;
+  }
+
+  month() {
+    return this.view('month', [this.occurrences, this.carried, this.fxRate], () => {
+      const t = {
+        due: zero(),
+        paid: zero(),
+        pending: zero(),
+        late: zero(),
+        count: 0,
+        paidCount: 0,
+        pendingCount: 0,
+        lateCount: 0,
+        next: null as string | null,
+        pct: 0,
+        bar: { paid: 0, late: 0, upcoming: 0 },
+      };
+      for (const o of this.occurrences) {
+        if (o.status === 'omitted') continue;
+        t.count++;
+        if (o.status === 'confirmed') {
+          t.paid[o.currency] += this.paidOf(o);
+          t.due[o.currency] += this.paidOf(o);
+          t.paidCount++;
+          continue;
+        }
+        t.pending[o.currency] += o.amount;
+        t.due[o.currency] += o.amount;
+        t.pendingCount++;
+        const days = this.daysUntil(o.date);
+        if (days < 0) {
+          t.late[o.currency] += o.amount;
+          t.lateCount++;
+        } else if (!t.next || this.dateKey(o.date) < this.dateKey(t.next)) {
+          t.next = o.date;
+        }
+      }
+      // earlier months' unpaid instalments are late too (not part of this month's due)
+      const lateThisMonth = { ...t.late };
+      for (const o of this.carried) {
+        t.late[o.currency] += o.amount;
+        t.lateCount++;
+      }
+      const all = this.usd(t.due);
+      if (all > 0) {
+        t.bar.paid = (this.usd(t.paid) / all) * 100;
+        t.bar.late = (this.usd(lateThisMonth) / all) * 100;
+        t.bar.upcoming = Math.max(0, 100 - t.bar.paid - t.bar.late);
+        t.pct = Math.round(t.bar.paid);
+      }
+      return t;
+    });
+  }
+
+  debt() {
+    return this.view('debt', [this.loans, this.fxRate], () => {
+      const open = this.loans.filter((l) => l.status !== 'cancelled' && (l.currentBalance || 0) > 0.004);
+      const total = zero();
+      for (const l of open) total[l.currency] += l.currentBalance;
+      const all = this.usd(total);
+      const ranked = open
+        .map((l) => ({ name: l.name, usd: l.currency === 'NIO' ? l.currentBalance / (this.fxRate || 1) : l.currentBalance }))
+        .sort((a, b) => b.usd - a.usd);
+      const top = ranked.slice(0, 5);
+      const rest = ranked.slice(5).reduce((s, r) => s + r.usd, 0);
+      if (rest > 0) top.push({ name: 'Others', usd: rest });
+      const share = all > 0 ? top.map((r, i) => ({ name: r.name, pct: (r.usd / all) * 100, color: SHARE_COLORS[i % SHARE_COLORS.length] })) : [];
+      return { total, count: open.length, paused: open.filter((l) => l.status === 'active' && !l.isActive).length, share };
+    });
+  }
+
+  payState(o: LoanPaymentOccurrence): 'paid' | 'skipped' | 'late' | 'today' | 'soon' | 'upcoming' {
+    if (o.status === 'confirmed') return 'paid';
+    if (o.status === 'omitted') return 'skipped';
+    const days = this.daysUntil(o.date);
+    if (days < 0) return 'late';
+    if (days === 0) return 'today';
+    return days <= 7 ? 'soon' : 'upcoming';
+  }
+
+  payPill(o: LoanPaymentOccurrence) {
+    const days = this.daysUntil(o.date);
+    switch (this.payState(o)) {
+      case 'paid':
+        return { label: o.payoff ? 'Paid off' : o.adhoc ? 'Extra payment' : 'Paid', cls: 'bg-emerald-50 text-emerald-700' };
+      case 'skipped':
+        return { label: 'Skipped', cls: 'bg-slate-100 text-slate-600' };
+      case 'late':
+        return { label: `${-days} day${days === -1 ? '' : 's'} late`, cls: 'bg-rose-100 text-rose-700' };
+      case 'today':
+        return { label: 'Due today', cls: 'bg-amber-100 text-amber-800' };
+      case 'soon':
+        return { label: `In ${days} day${days === 1 ? '' : 's'}`, cls: 'bg-amber-50 text-amber-800' };
+      default:
+        return { label: `In ${days} days`, cls: 'bg-indigo-50 text-indigo-700' };
     }
-    const byDate = (a: LoanPaymentOccurrence, b: LoanPaymentOccurrence) =>
-      a.date.localeCompare(b.date);
-    groups.overdue.sort(byDate);
-    groups.thisWeek.sort(byDate);
-    groups.later.sort(byDate);
-    groups.confirmed.sort(byDate);
-    groups.omitted.sort(byDate);
-    return groups;
+  }
+
+  payTile(o: LoanPaymentOccurrence) {
+    switch (this.payState(o)) {
+      case 'paid':
+        return 'bg-emerald-50 text-emerald-700';
+      case 'skipped':
+        return 'bg-slate-100 text-slate-400';
+      case 'late':
+        return 'bg-rose-100 text-rose-700';
+      case 'today':
+      case 'soon':
+        return 'bg-amber-50 text-amber-800';
+      default:
+        return 'bg-slate-100 text-slate-700';
+    }
+  }
+
+  private payMatches(o: LoanPaymentOccurrence, f: PayFilter) {
+    if (f === 'pending') return o.status === 'planned';
+    if (f === 'paid') return o.status === 'confirmed';
+    if (f === 'skipped') return o.status === 'omitted';
+    return true;
+  }
+
+  payFilterCount(f: PayFilter) {
+    return [...this.occurrences, ...this.carried].filter((o) => this.payMatches(o, f)).length;
+  }
+
+  /** Split by fortnight (1–15, 16–end), the same windows as the bi-weekly planner. */
+  halves() {
+    return this.view('halves', [this.occurrences, this.carried, this.payFilter, this.selectedMonth, this.showCarried], () => {
+      const [y, m] = this.selectedMonth.split('-').map(Number);
+      const last = new Date(y, m, 0).getDate();
+      const short = this.monthShort();
+      const halves = [
+        { label: `${short} 1 – 15`, items: [] as LoanPaymentOccurrence[], total: zero(), paid: zero() },
+        { label: `${short} 16 – ${last}`, items: [] as LoanPaymentOccurrence[], total: zero(), paid: zero() },
+      ];
+      const sorted = [...this.occurrences].sort(
+        (a, b) =>
+          this.dateKey(a.date).localeCompare(this.dateKey(b.date)) ||
+          Number(a.status !== 'planned') - Number(b.status !== 'planned') ||
+          this.resolveLoanName(a).localeCompare(this.resolveLoanName(b)),
+      );
+      for (const o of sorted) {
+        const h = halves[this.dayNum(o.date) <= 15 ? 0 : 1];
+        if (o.status !== 'omitted') {
+          const value = o.status === 'confirmed' ? this.paidOf(o) : o.amount;
+          h.total[o.currency] += value;
+          if (o.status === 'confirmed') h.paid[o.currency] += value;
+        }
+        if (this.payMatches(o, this.payFilter)) h.items.push(o);
+      }
+      const earlier = { label: 'Unpaid from earlier months', earlier: true, count: 0, items: [] as LoanPaymentOccurrence[], total: zero(), paid: zero() };
+      for (const o of this.carried) {
+        earlier.total[o.currency] += o.amount;
+        if (this.payMatches(o, this.payFilter)) earlier.count++;
+        if (this.payMatches(o, this.payFilter) && this.showCarried) earlier.items.push(o);
+      }
+      const month = halves.map((h) => ({ ...h, earlier: false, count: h.items.length }));
+      return [earlier, ...month].filter((h) => h.count > 0);
+    });
+  }
+
+  /** Paying a C$ debt from a US$ account (or the reverse): show what leaves the account. */
+  crossNote(o: LoanPaymentOccurrence): string | null {
+    const account = o.accountId as { currency?: 'USD' | 'NIO' } | string;
+    const accountCurrency = o.accountCurrency ?? (typeof account === 'string' ? undefined : account?.currency);
+    if (!accountCurrency || accountCurrency === o.currency) return null;
+    const rate = o.exchangeRate || this.fxRate || 1;
+    const value =
+      o.status === 'confirmed' && o.accountAmount
+        ? o.accountAmount
+        : accountCurrency === 'USD'
+          ? o.amount / rate
+          : o.amount * rate;
+    return `${o.status === 'confirmed' ? '' : '≈ '}${this.money(value, accountCurrency)} from the account`;
+  }
+
+  /** The planned instalment is bigger than what is still owed (e.g. the last one). */
+  overBalance(o: LoanPaymentOccurrence): string | null {
+    if (o.status !== 'planned') return null;
+    const loan = this.loanById(this.resolveLoanId(o));
+    if (!loan || loan.kind !== 'fixed_installment') return null;
+    const owed = loan.currentBalance || 0;
+    return owed > 0.004 && owed + 0.004 < o.amount ? this.money(owed, loan.currency) : null;
+  }
+
+  private loanById(id: string) {
+    return this.view('loanIndex', [this.loans], () => new Map(this.loans.map((l) => [l._id, l]))).get(id) ?? null;
+  }
+
+  /** Paid off = original amount − what is still owed (counts adjustments too). */
+  paidOff(s: LoanItem) {
+    const principal = s.principal || 0;
+    const balance = s.currentBalance || 0;
+    if (s.status === 'settled' && balance <= 0.004) return { paid: principal, pct: 100, above: false };
+    if (principal <= 0) return { paid: 0, pct: 0, above: false };
+    const paid = Math.max(0, principal - balance);
+    return { paid, pct: Math.max(0, Math.min(100, Math.round((paid / principal) * 100))), above: balance > principal + 0.004 };
+  }
+
+  /** "Mar 2027": when the remaining fixed payments run out at the current schedule. */
+  eta(s: LoanItem): string | null {
+    if (s.status !== 'active' || s.kind !== 'fixed_installment' || !s.remainingInstallments) return null;
+    const perMonth =
+      s.scheduleType === 'interval_days' ? 30 / Math.max(1, s.intervalDays || 30) : Math.max(1, (s.daysOfMonth || []).length);
+    const now = new Date();
+    const end = new Date(now.getFullYear(), now.getMonth() + Math.max(0, Math.ceil(s.remainingInstallments / perMonth) - 1), 1);
+    return end.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  }
+
+  scheduleText(s: LoanItem): string {
+    if (s.scheduleType === 'interval_days') {
+      return s.intervalDays === 7 ? 'every week' : s.intervalDays === 14 ? 'every 2 weeks' : `every ${s.intervalDays} days`;
+    }
+    const days = (s.daysOfMonth || []).map((d) => this.ordinal(d));
+    return days.length ? `on the ${days.join(' & ')}` : '';
+  }
+
+  private ordinal(n: number) {
+    const s = n % 100 >= 11 && n % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th';
+    return `${n}${s}`;
+  }
+
+  /** Next planned payment of this loan in the month on screen. */
+  nextFor(s: LoanItem): string | null {
+    const map = this.view('nextByLoan', [this.occurrences, this.carried], () => {
+      const next = new Map<string, string>();
+      for (const o of [...this.carried, ...this.occurrences]) {
+        if (o.status !== 'planned') continue;
+        const id = this.resolveLoanId(o);
+        const cur = next.get(id);
+        if (!cur || this.dateKey(o.date) < this.dateKey(cur)) next.set(id, o.date);
+      }
+      return next;
+    });
+    return s.status === 'active' ? map.get(s._id) ?? null : null;
+  }
+
+  tabOwedMulti(): Multi {
+    return { USD: this.tabOwed('USD'), NIO: this.tabOwed('NIO') };
+  }
+
+  /** Type chips only help when debts are of more than one type. */
+  showTypeChips() {
+    return this.debtTabs().filter((t) => t.key !== 'all' && t.count > 0).length > 1 || this.debtFilter !== 'all';
+  }
+
+  isCarried(o: LoanPaymentOccurrence) {
+    return !this.dateKey(o.date).startsWith(this.selectedMonth);
+  }
+
+  monthOf(value?: string) {
+    return this.asLocalDate(value).toLocaleDateString('en-US', { month: 'short' });
+  }
+
+  trackOcc(_: number, o: LoanPaymentOccurrence) {
+    return o._id;
+  }
+
+  trackLoan(_: number, l: LoanItem) {
+    return l._id;
   }
 
   formatShortDate(date?: string) {
     if (!date) return '—';
-    const d = new Date(date);
+    // calendar days (UTC midnight) by their date part; real timestamps in local time
+    const d = /T00:00:00(\.000)?Z$/.test(date) || date.length === 10 ? this.asLocalDate(date) : new Date(date);
     if (Number.isNaN(d.getTime())) return '—';
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   }

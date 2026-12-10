@@ -106,15 +106,14 @@ const zero = (): Multi => ({ USD: 0, NIO: 0 });
 
         <!-- progress by amount -->
         <div class="relative mt-5">
-          <div class="flex h-2.5 w-full overflow-hidden rounded-full bg-white/10" role="img" [attr.aria-label]="progressPct() + '% received'">
+          <div class="flex h-2.5 w-full overflow-hidden rounded-full bg-white/15 ring-1 ring-inset ring-white/10" role="img" [attr.aria-label]="progressPct() + '% received'">
             <div class="h-full bg-emerald-400" [style.width.%]="bar().received"></div>
             <div class="h-full bg-rose-400" [style.width.%]="bar().overdue"></div>
-            <div class="h-full bg-indigo-300/70" [style.width.%]="bar().upcoming"></div>
           </div>
           <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300">
             <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-emerald-400"></span>Received {{ progressPct() }}%</span>
             <span *ngIf="totals().overdueCount" class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-rose-400"></span>Late</span>
-            <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-indigo-300/70"></span>Still to come</span>
+            <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-white/25"></span>Still to come</span>
             <span *ngIf="contractsUsd() > 0" class="ml-auto text-slate-400">
               + contracts ending this month: <span class="font-semibold text-slate-200">{{ money(contractsUsd(), 'USD') }}</span>
             </span>
