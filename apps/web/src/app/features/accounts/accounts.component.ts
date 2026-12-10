@@ -5,11 +5,13 @@ import { AccountsApiService } from '../../core/services/accounts-api.service';
 import { ConfirmService } from '../../core/services/confirm.service';
 import { AccountItem } from '../../core/models/account.model';
 import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/action-menu.component';
+import { SettingsApiService } from '../../core/services/settings-api.service';
+import { TransferDialogComponent } from './transfer-dialog.component';
 
 @Component({
   selector: 'app-accounts',
   standalone: true,
-  imports: [CommonModule, ReactiveFormsModule, ActionMenuComponent],
+  imports: [CommonModule, ReactiveFormsModule, ActionMenuComponent, TransferDialogComponent],
   template: `
     <div class="space-y-6">
       <div class="flex items-center justify-between">
@@ -290,6 +292,19 @@ import { ActionMenuComponent, ActionMenuItem } from '../../shared/action-menu/ac
       </div>
     </div>
 
+    <app-transfer-dialog
+      *ngIf="transferFrom"
+      [origin]="transferFrom"
+      [accounts]="accounts"
+      [fxRate]="fxRate"
+      (closed)="transferFrom = null"
+      (transferred)="onTransferred()"
+    />
+
+    <div *ngIf="notice" class="fixed bottom-4 right-4 z-50 rounded-lg bg-emerald-700 px-4 py-2 text-sm text-white shadow-lg" role="status">
+      {{ notice }}
+    </div>
+
     <div
       *ngIf="isResetModalOpen"
       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
@@ -363,6 +378,10 @@ export class AccountsComponent implements OnInit {
   resetError = '';
   editing: AccountItem | null = null;
   resettingAccount: AccountItem | null = null;
+  transferFrom: AccountItem | null = null;
+  /** C$ per US$ (Settings › fxUsdToNio), the default rate between currencies. */
+  fxRate = 36;
+  notice = '';
   form: FormGroup;
   resetForm: FormGroup;
 
@@ -370,6 +389,7 @@ export class AccountsComponent implements OnInit {
     private readonly fb: FormBuilder,
     private readonly accountsApi: AccountsApiService,
     private readonly confirm: ConfirmService,
+    private readonly settingsApi: SettingsApiService,
   ) {
     this.form = this.fb.group({
       name: ['', [Validators.required, Validators.minLength(2)]],
@@ -387,6 +407,14 @@ export class AccountsComponent implements OnInit {
 
   ngOnInit() {
     this.load();
+    this.settingsApi.list().subscribe({
+      next: (items) => {
+        const parsed = Number(items.find((item) => item.key === 'fxUsdToNio')?.value);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          this.fxRate = parsed;
+        }
+      },
+    });
   }
 
   load() {
@@ -419,11 +447,28 @@ export class AccountsComponent implements OnInit {
   }
 
   rowActions(item: AccountItem): ActionMenuItem[] {
+    const transfer: ActionMenuItem[] =
+      item.isActive && this.accounts.some((a) => a.isActive && a._id !== item._id)
+        ? [{ label: 'Transfer to account', action: () => this.openTransfer(item) }]
+        : [];
     return [
+      ...transfer,
       { label: 'Edit', action: () => this.openEdit(item) },
       { label: 'Reset balance', action: () => this.openReset(item) },
       { label: 'Delete', action: () => this.remove(item), danger: true },
     ];
+  }
+
+  openTransfer(item: AccountItem) {
+    this.transferFrom = item;
+  }
+
+  onTransferred() {
+    const name = this.transferFrom?.name ?? '';
+    this.transferFrom = null;
+    this.notice = `Transfer from ${name} recorded.`;
+    setTimeout(() => (this.notice = ''), 4000);
+    this.load();
   }
 
   openEdit(item: AccountItem) {

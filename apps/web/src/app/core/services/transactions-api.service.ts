@@ -72,6 +72,7 @@ export class TransactionsApiService {
     amount: number;
     currency: 'USD' | 'NIO';
     exchangeRate?: number;
+    toAmount?: number;
     date: string;
     reference?: string;
     notes?: string;
