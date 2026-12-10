@@ -10,6 +10,7 @@ export type TransactionItem = {
   exchangeRate?: number;
   date: string;
   reference?: string;
+  transferGroupId?: string;
   notes?: string;
   linkedClientId?: string | { _id: string; name: string };
   linkedContractId?: string | { _id: string; title?: string };
