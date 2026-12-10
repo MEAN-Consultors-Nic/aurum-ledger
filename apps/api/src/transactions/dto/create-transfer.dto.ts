@@ -22,6 +22,16 @@ export class CreateTransferDto {
   @Type(() => Number)
   exchangeRate?: number;
 
+  /**
+   * Cross-currency only: the exact amount that arrived in the destination
+   * account (what the bank shows). When given, it wins over amount × rate.
+   */
+  @IsOptional()
+  @IsNumber()
+  @Min(0.01)
+  @Type(() => Number)
+  toAmount?: number;
+
   @IsDateString()
   date: string;
 

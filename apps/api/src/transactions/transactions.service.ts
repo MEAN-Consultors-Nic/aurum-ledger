@@ -83,9 +83,20 @@ export class TransactionsService {
       throw new BadRequestException('Transfer currency must match origin account currency');
     }
 
-    const exchangeRate = dto.exchangeRate;
+    let exchangeRate = dto.exchangeRate;
     let toAmount = dto.amount;
     if (fromAccount.currency !== toAccount.currency) {
+      // Amount received given but no rate: the rate is implied (C$ per US$).
+      if (
+        (!exchangeRate || exchangeRate <= 0) &&
+        dto.toAmount &&
+        dto.toAmount > 0
+      ) {
+        exchangeRate =
+          fromAccount.currency === 'USD'
+            ? dto.toAmount / dto.amount
+            : dto.amount / dto.toAmount;
+      }
       if (!exchangeRate || exchangeRate <= 0) {
         throw new BadRequestException('exchangeRate is required for cross-currency transfer');
       }
@@ -98,6 +109,8 @@ export class TransactionsService {
       // dollar account): do not let rounding the dollars drift the córdobas.
       if (links.toAmount && links.toAmount > 0) {
         toAmount = links.toAmount;
+      } else if (dto.toAmount && dto.toAmount > 0) {
+        toAmount = dto.toAmount;
       }
     }
 
